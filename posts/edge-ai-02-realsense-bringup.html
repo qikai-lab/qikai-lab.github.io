@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>被一根线卡了半天：让 D435i 在 RK3588 上出图 · 端侧 AI 部署手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/edge-ai-02-realsense-bringup.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="端侧 AI 部署手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/edge-ai-02-realsense-bringup.html">
+<meta name="description" content="RK3588 上编译 librealsense v2.54.2，走 RSUSB 后端绕开 Rockchip 内核；从 git clone 失败到 480M/5000M 的线材坑，最后用命令行数帧 143 帧验证相机链路。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 端侧 AI 部署</div>
+    <h1>被一根线卡了半天：让 D435i 在 RK3588 上出图</h1>
+    <div class="post-meta">
+      <span>2026-11-19</span>
+      <span class="dot">·</span>
+      <span class="tag done">M0 通过</span>
+      <span class="tag">librealsense</span>
+      <span class="tag">RSUSB</span>
+      <span class="tag">USB3.0</span>
+      <span class="tag">排障</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    M0 的目标只有一句话：相机能在板子上稳定出图。
+    听起来是最简单的一步，实际却是整组手记里坑最多的一步——
+    <strong>四个坑，没有一个是模型问题，全在编译和物理链路上</strong>。
+  </p>
+
+  <h2 id="backend">一、先决定走哪条后端</h2>
+
+  <p>
+    RealSense 在 Linux 上默认走内核的 V4L2 驱动。但 Rockchip 的内核没有打 Intel 的 RealSense patch，
+    直接走 V4L2 会失败。绕开的办法是编译 librealsense 时强制用 libuvc 后端（也叫 RSUSB），
+    让用户态的 libusb 直接接管相机，绕开内核视频子系统：
+  </p>
+
+  <pre>-DFORCE_RSUSB_BACKEND=TRUE</pre>
+
+  <p>
+    版本选 <code>v2.54.2</code>——这个版本对 D435i 的固件兼容性最好。
+    后面所有命令都在<strong>板子终端</strong>执行（不是电脑端）。
+  </p>
+
+  <h2 id="clone">二、第一个坑：git clone 总是断</h2>
+
+  <p>
+    第一步就卡住。<code>git clone</code> 反复报 <code>curl 56 / 92 RPC failed</code>，
+    仓库传到一半就断。原因是 HTTP/2 加上跨境链路不稳。三个改动一起上才拉下来：
+  </p>
+
+  <pre><span class="c"># 强制 HTTP/1.1，别用 HTTP/2</span>
+git config --global http.version HTTP/1.1
+<span class="c"># 给 github 套一层国内加速</span>
+git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/"
+<span class="c"># 浅克隆，只拉一个版本，别拉全历史</span>
+git clone --depth 1 -b v2.54.2 https://github.com/IntelRealSense/librealsense.git
+cd ~/librealsense
+git submodule update --init --recursive --depth 1</pre>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>clone 失败后一定要检查目录再编译。</strong>
+      我有一次 clone 没成功，却在一个错误的空目录里跑了 cmake，
+      报了一堆莫名其妙的错。教训：每一步之前先 <code>pwd</code> 和 <code>ls</code>，
+      确认人在对的目录里——这条规则和前面几篇"核对用哈希"是同一条。
+    </div>
+  </div>
+
+  <h2 id="build">三、编译</h2>
+
+  <pre>mkdir -p build &amp;&amp; cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release \
+         -DFORCE_RSUSB_BACKEND=TRUE \
+         -DBUILD_WITH_CUDA=FALSE \
+         -DBUILD_EXAMPLES=TRUE
+make -j6
+sudo make install &amp;&amp; sudo ldconfig</pre>
+
+  <p>
+    <code>-j6</code> 是给 8 核 A76/A55 留点余量，别把 8 核全占满导致系统卡顿。
+    <code>make</code> 跑到 <code>100% Built target</code> 就是编译成功。
+    再装 udev 规则，让普通用户能访问 USB 设备：
+  </p>
+
+  <pre>cd ~/librealsense
+sudo cp config/99-realsense-libusb.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
+
+  <h2 id="usb">四、第二个坑：480M vs 5000M，问题在手上那根线</h2>
+
+  <p>
+    装好后 <code>lsusb -t</code> 一看，相机挂在 480M 的控制器上。
+    这意味着它在跑 USB2.0——带宽不够，双流会 1~2 分钟断一次。
+    我先以为是插错口，按规格书换了那个唯一的 USB3.0 Host 座子，
+    换完还是 480M。
+  </p>
+
+  <p>
+    这台板子有 6 个 USB 主控：<code>Bus 08/02</code> 是 5000M（两个标准 USB3.0 座子），
+    <code>Bus 01</code> 是 480M，<code>Bus 03/06</code> 是 ehci 480M，
+    <code>Bus 04/05</code> 是 ohci 12M。换口之后设备跑到了 Bus 07，
+    仍然是 480M 控制器，而两个 5000M 控制器从头到尾没有设备枚举过，
+    dmesg 里从没出现过 <code>new SuperSpeed USB device</code>。
+  </p>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>真凶是线。</strong>
+      我手上那根标着"5A"的紫色线是<strong>快充线，只有 USB2.0 的芯</strong>，
+      没有 SuperSpeed 差分对。换上一根 USB3.0 A-to-C 的 5Gbps 线，
+      <code>lsusb</code> 立刻显示挂在 Bus 002 的 5000M 控制器上。
+      "5A"说的是能扛 5 安培电流，跟数据速率没有半点关系——
+      这个坑我记一辈子。
+    </div>
+  </div>
+
+  <h2 id="viewer">五、第三个坑：图形工具卡死，退回命令行数帧</h2>
+
+  <p>
+    换好线后兴冲冲打开 <code>realsense-viewer</code>，结果没图，
+    再点几下直接卡死。原因有两个：一是左侧的 Stereo / RGB 开关默认是 OFF，得手动打开；
+    二是通过远程桌面 + X11 转发看画面，软渲染加上 USB 带宽，直接把工具拖死。
+  </p>
+
+  <p>
+    图形工具靠不住，就退回最朴素的办法——<strong>写个命令行程序数帧</strong>。
+    不显示画面，只管取帧和计数：
+  </p>
+
+  <pre><span class="c">// ~/rs_test.cpp</span>
+<span class="k">#include</span> &lt;librealsense2/rs.hpp&gt;
+<span class="k">#include</span> &lt;iostream&gt;
+<span class="k">#include</span> &lt;chrono&gt;
+<span class="k">int</span> main() {
+    rs2::pipeline pipe;
+    rs2::config cfg;
+    cfg.enable_stream(RS2_STREAM_COLOR, <span class="n">640</span>, <span class="n">480</span>, RS2_FORMAT_RGB8, <span class="n">15</span>);
+    pipe.start(cfg);
+    <span class="k">auto</span> t0 = std::chrono::steady_clock::now();
+    <span class="k">int</span> n = <span class="n">0</span>;
+    <span class="k">while</span> (std::chrono::duration_cast&lt;std::chrono::seconds&gt;(
+           std::chrono::steady_clock::now() - t0).count() &lt; <span class="n">10</span>) {
+        <span class="k">if</span> (pipe.wait_for_frames().get_color_frame()) n++;
+    }
+    std::cout &lt;&lt; <span class="s">"TOTAL="</span> &lt;&lt; n &lt;&lt; <span class="s">"  FPS="</span> &lt;&lt; n/<span class="n">10.0</span> &lt;&lt; std::endl;
+    pipe.stop();
+    <span class="k">return</span> <span class="n">0</span>;
+}</pre>
+
+  <pre>g++ -o ~/rs_test ~/rs_test.cpp -lrealsense2 -std=c++11
+timeout 20 ~/rs_test</pre>
+
+  <h2 id="result">六、M0 的通过判据</h2>
+
+  <pre>TOTAL=143  FPS=14.3</pre>
+
+  <p>
+    10 秒取到 143 帧，对应 14.3fps——和设定的 15fps 只差一点点，
+    这点损耗是预热和调度抖动，属于正常。再配上
+    <code>rs-enumerate-devices -s</code> 能读到序列 <code>262322070687</code>、
+    固件 <code>5.17.3.10</code>，相机链路就算彻底通了。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>M0 通过。</strong>
+      回头看这四个坑——clone 断流、目录搞错、快充线、图形工具卡死——
+      没有一个是"技术难题"，全是工程细节。
+      但它们实打实吃掉了我大半天。
+      端侧部署的真实节奏就是这样：<strong>大部分时间不在调模型，在与环境搏斗</strong>。
+    </div>
+  </div>
+
+  <h2 id="table">坑与现象对照</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现象</th><th>我以为是</th><th>其实是</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>curl 56 RPC failed</code></td><td>仓库太大</td><td>HTTP/2 + 跨境链路不稳，换 HTTP/1.1 + 加速 + 浅克隆</td></tr>
+        <tr><td>cmake 一堆怪错</td><td>依赖没装全</td><td>clone 失败后站在空目录里编译，先 <code>pwd</code> 确认</td></tr>
+        <tr><td><code>lsusb -t</code> 显示 480M</td><td>插错 USB 口</td><td>紫色"5A"线是 USB2.0 快充线，换 USB3.0 数据线</td></tr>
+        <tr><td>viewer 无图</td><td>相机没接好</td><td>左侧 Stereo/RGB 开关默认 OFF</td></tr>
+        <tr><td>viewer 卡死 / 黑屏</td><td>驱动崩了</td><td>X11 软渲染 + 带宽，退回命令行数帧</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="post-footer">
+    <a class="btn" href="edge-ai-01-architecture.html">← 上一篇：快慢双链路</a>
+    <a class="btn btn-primary" href="edge-ai-03-rknn-convert.html">下一篇：把 YOLO11n 装进 NPU →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 端侧 AI 部署手记</span>
+    <span>最近更新：2026-11-20</span>
+  </div>
+</footer>
+
+</body>
+</html>

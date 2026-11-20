@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14.88 到 23.61：让相机帧喂进模型，测出真实 FPS · 端侧 AI 部署手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/edge-ai-04-realtime-pipeline.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="端侧 AI 部署手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/edge-ai-04-realtime-pipeline.html">
+<meta name="description" content="把 D435i 的实时 RGB 流接进 RKNN 推理，中间遭遇 Python 绑定装到 /usr/local/OFF、复制代码丢缩进、scp host key 冲突、相机首次枚举失败；最后通过提帧率把端到端 FPS 从 14.88 提到 23.61。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 端侧 AI 部署</div>
+    <h1>14.88 到 23.61：让相机帧喂进模型，测出真实 FPS</h1>
+    <div class="post-meta">
+      <span>2026-11-20</span>
+      <span class="dot">·</span>
+      <span class="tag done">M2 通过</span>
+      <span class="tag">pybind11</span>
+      <span class="tag">FPS 标定</span>
+      <span class="tag">文件传输</span>
+      <span class="tag">排障</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    前两篇把相机和模型分别跑通了，这一篇把它们接起来：
+    <strong>从 D435i 实时取一帧，喂给 RKNN 推理，再测出端到端到底多少帧</strong>。
+    技术本身不难，但这一篇的操作过程最长——因为坑全在"怎么把脚本正确弄到板子上"这种地方。
+  </p>
+
+  <h2 id="bindings">一、先补 Python 绑定</h2>
+
+  <p>
+    第 2 篇编译 librealsense 时没开 Python 绑定，所以 Python 里
+    <code>import pyrealsense2</code> 会失败。得增量重编一次，只多一个选项：
+  </p>
+
+  <pre>sudo apt install -y python3-dev python3-pybind11
+cd ~/librealsense/build
+cmake .. -DCMAKE_BUILD_TYPE=Release -DFORCE_RSUSB_BACKEND=TRUE \
+         -DBUILD_WITH_CUDA=FALSE -DBUILD_EXAMPLES=TRUE \
+         -DBUILD_PYTHON_BINDINGS=TRUE -DPYTHON_EXECUTABLE=/usr/bin/python3
+make -j6
+sudo make install &amp;&amp; sudo ldconfig</pre>
+
+  <p>
+    编译一路到 <code>100% Built target pyrealsense2</code>，看着一切正常。
+    结果 import 还是失败——第二个坑来了。
+  </p>
+
+  <h2 id="offdir">二、第二个坑：模块被装进了 /usr/local/OFF</h2>
+
+  <p>
+    日志里这几行很扎眼：
+  </p>
+
+  <pre>-- Installing: /usr/local/OFF/pyrealsense2.cpython-310-aarch64-linux-gnu.so</pre>
+
+  <p>
+    Python 模块被装到了一个叫 <code>/usr/local/OFF/</code> 的怪目录。
+    这是 librealsense 2.54.2 的 CMake bug：<code>PYTHON_INSTALL_DIR</code> 变量没被正确赋值，
+    展开成了字面量 <code>OFF</code>。Python 的默认搜索路径里没有这个目录，自然找不到。
+    不用重编，加个搜索路径就行：
+  </p>
+
+  <pre>ls -l /usr/local/OFF/*.so   <span class="c"># 确认三个 .so 都在</span>
+echo 'export PYTHONPATH=/usr/local/OFF:$PYTHONPATH' &gt;&gt; ~/.bashrc
+source ~/.bashrc</pre>
+
+  <pre>pyrealsense2 2.54.2
+COLOR OK</pre>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>第一次跑 <code>COLOR OK</code> 之前还报了一次 <code>No device connected</code>，
+      第二次就好了。</strong>
+      这是 RSUSB 后端首次枚举的时序问题——libusb 接管设备需要一点时间。
+      不是硬件故障。我在脚本里加了重试（最多 8 次、每次间隔 2 秒）和预热上下文，
+      把它彻底吃掉。
+    </div>
+  </div>
+
+  <h2 id="script">三、把相机取帧接进推理的脚本</h2>
+
+  <p>
+    脚本复用官方 demo 的加载、letter_box 预处理、后处理和画框逻辑，
+    唯一的改动是把图片来源从 <code>cv2.imread</code> 换成 D435i 实时流。
+    这样测出来的才是真实链路性能，而不是"离线跑图片"的虚高数字：
+  </p>
+
+  <pre><span class="k">def</span> <span class="f">start_camera</span>(retries=<span class="n">8</span>):
+    _ctx = rs.context(); time.sleep(<span class="n">2</span>)   <span class="c"># 预热，让 libusb 先接管</span>
+    pipe = rs.pipeline()
+    cfg = rs.config()
+    cfg.enable_stream(rs.stream.color, <span class="n">640</span>, <span class="n">480</span>, rs.format.rgb8, <span class="n">30</span>)
+    <span class="k">for</span> i <span class="k">in</span> range(retries):
+        <span class="k">try</span>:
+            pipe.start(cfg)
+            <span class="k">for</span> _ <span class="k">in</span> range(<span class="n">10</span>): pipe.wait_for_frames()   <span class="c"># 丢弃前几帧</span>
+            <span class="k">return</span> pipe
+        <span class="k">except</span> Exception <span class="k">as</span> e:
+            time.sleep(<span class="n">2</span>)
+    <span class="k">raise</span> RuntimeError(<span class="s">'cannot start camera'</span>)
+
+<span class="c"># 主循环：取帧 → letter_box → RGB → 推理 → 后处理</span>
+bgr = cv2.cvtColor(np.asanyarray(f.get_data()), cv2.COLOR_RGB2BGR)
+img = co.letter_box(im=bgr.copy(), new_shape=(IMG_SIZE[<span class="n">1</span>], IMG_SIZE[<span class="n">0</span>]), pad_color=(<span class="n">0</span>,<span class="n">0</span>,<span class="n">0</span>))
+img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+out = model.run([img])
+boxes, classes, scores = post_process(out)</pre>
+
+  <h2 id="copy">四、第三个坑：复制代码把脚本弄坏了</h2>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>别再从聊天窗口复制多行代码到终端。</strong>
+      我这么干了一次，写进去的文件全乱了：缩进全丢（Python 靠缩进组织代码）、
+      注释和下一行粘在一起、混进了 <code>&amp;#8203;</code>（零宽空格的 HTML 实体）、
+      结尾的 heredoc 分隔符位置都错了。结果 <code>python3 xxx.py</code> 运行起来
+      <strong>没有任何输出</strong>——因为文件是坏的，甚至接近空文件。
+      我接了显示屏加 <code>--show</code> 也没画面，就是因为这个。
+    </div>
+  </div>
+
+  <p>
+    治本的办法是<strong>传文件，不传文本</strong>。我先在 MobaXterm 里试 SFTP 拖拽，
+    文件却只传到第 96 行就被截断——末尾的 <code>except</code> 丢了，
+    Python 报 "try 找不到 except"。最后用 scp 二进制传输才彻底解决：
+  </p>
+
+  <pre><span class="c"># 在电脑端 Git Bash 执行；host key 冲突就带这两个参数</span>
+scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    realsense_yolo11.py ztl@192.168.110.251:~/rknn_model_zoo/examples/yolo11/python/</pre>
+
+  <p>
+    host key 冲突的原因也顺带记一下：板子的 IP 以前是 <code>192.168.110.180</code>，
+    现在是 <code>.251</code>，电脑记住了旧 IP 的指纹，换新 IP 就拒绝连接。
+    <code>ping</code> 是通的（3 发 3 收、0% 丢包），纯粹是 SSH 的身份验证记录对不上。
+  </p>
+
+  <p>
+    传完<strong>先验语法再跑</strong>，这条规矩从此固定下来：
+  </p>
+
+  <pre>python3 -c "import ast; ast.parse(open('realsense_yolo11.py').read()); print('SYNTAX OK')"</pre>
+
+  <h2 id="speed">五、测速：瓶颈从相机转到 NPU</h2>
+
+  <p>
+    先按 15fps 跑 100 帧，再把相机参数改成 30fps 重测一次。
+    两次数据放一起看，瓶颈在哪一目了然：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>指标</th><th>15fps 设定</th><th>30fps 设定</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>端到端 FPS</td><td>14.88</td><td><strong>23.61</strong></td><td>100 帧分别耗时 6.72s / 4.23s</td></tr>
+        <tr><td>NPU 单帧推理</td><td>33.1ms</td><td>30.7ms</td><td>两次几乎不变，稳定在 30ms 上下</td></tr>
+        <tr><td>推理范围</td><td>29.6~52.7ms</td><td>27.5~50.5ms</td><td>个别帧抖动，正常</td></tr>
+        <tr><td>检出数</td><td>90 / 100 帧</td><td>109 / 100 帧</td><td>检测链路确实在工作，不是空跑</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    15fps 时，每帧 67ms，其中 33ms 是推理，剩下 34ms 全在<strong>等相机下一帧</strong>——
+    瓶颈在取帧。提到 30fps 后，等的多了、浪费的少了，FPS 冲到 23.6，
+    瓶颈彻底落到 NPU 上（单帧 30ms 是它的实际速度）。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>23.6fps 对人眼已经是流畅的。</strong>
+      NPU 单帧 30ms 意味着理论能跑 30fps，还有一点余量没榨出来——
+      但那要靠换 runtime（lite2）或优化预处理，不是相机的问题了。
+      M2 到这里就够了：<strong>相机 + 模型 + 实时流，三件事连成一条链路</strong>。
+    </div>
+  </div>
+
+  <figure>
+    <img src="../assets/img/edge-detect-terminal.jpg" alt="显示器上的 Ubuntu 终端窗口，终端里逐行打印 person @ 坐标 置信度 的检测结果，中间弹出一个标题为 D435i + YOLO11n 的小窗口，显示厂房场景的实时画面">
+    <figcaption>
+      板子接显示器本地跑起来的样子：终端逐帧打印检测结果
+      （<code>person @ (…) 0.6xx</code>、<code>cell phone @ (…) 0.622</code>），
+      中间是 <code>D435i + YOLO11n</code> 的实时画面窗口。
+      <strong>注意 <code>cv2.imshow</code> 的窗口必须出现在运行它的那台机器的屏幕上</strong>——
+      在 SSH 里跑，画面会试图回传，就是你之前 viewer 卡死的原因
+    </figcaption>
+  </figure>
+
+  <div class="post-footer">
+    <a class="btn" href="edge-ai-03-rknn-convert.html">← 上一篇：把 YOLO11n 装进 NPU</a>
+    <a class="btn btn-primary" href="edge-ai-05-detection-tuning.html">下一篇：识别不准怎么办 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 端侧 AI 部署手记</span>
+    <span>最近更新：2026-11-20</span>
+  </div>
+</footer>
+
+</body>
+</html>

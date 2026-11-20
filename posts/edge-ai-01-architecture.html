@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>端侧塞不下一个大模型：RK3588 目标检测的快慢双链路 · 端侧 AI 部署手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/edge-ai-01-architecture.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="端侧 AI 部署手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/edge-ai-01-architecture.html">
+<meta name="description" content="在 RK3588 板子上接 RealSense D435i 做本地目标检测，第一篇先讲清楚为什么不能用一个大模型实时检测，最后定下「YOLO 快链路 + VLM 慢链路」的双链路架构，以及硬件基线和五个里程碑。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 端侧 AI 部署</div>
+    <h1>端侧塞不下一个大模型：RK3588 目标检测的快慢双链路</h1>
+    <div class="post-meta">
+      <span>2026-11-19</span>
+      <span class="dot">·</span>
+      <span class="tag done">架构已定</span>
+      <span class="tag">RK3588</span>
+      <span class="tag">D435i</span>
+      <span class="tag">端侧推理</span>
+      <span class="tag">方案选型</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    这次的任务和前面几篇不一样：不是让板子"动起来"，而是让板子<strong>看懂</strong>——
+    在一块 RK3588 上接一个 RealSense D435i 深度相机，本地跑模型做目标检测，
+    不依赖云端。再往后，这台机器要装到无人机上，做定位与避障。
+  </p>
+
+  <p>
+    这篇是开头，只回答一个问题：<strong>到底该用什么架构</strong>。
+    因为第一反应"上一个大模型，实时识别不就行了"是错的，而这个错如果第一天不纠正，
+    后面所有的工作都会白做。
+  </p>
+
+  <h2 id="hardware">一、手里这块板子</h2>
+
+  <p>
+    先认清工具。板子是定昌的 <code>DC-A588D5-V01</code>，我把它规格书翻了一遍，
+    关键参数抄在这里——后面每一次性能判断都要回到这几个数字上。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>项</th><th>参数</th><th>对这件事意味着什么</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>SoC</td><td>RK3588，4×A76 + 4×A55 @2.2GHz，8nm</td><td>CPU 够用，但真正的算力在 NPU</td></tr>
+        <tr><td>NPU</td><td>6 TOPS，INT4 / INT8 / INT16</td><td>这是模型能跑多快的天花板</td></tr>
+        <tr><td>内存</td><td>LPDDR5 16GB</td><td>能装下小模型；大模型要占 5GB 级别，会很挤</td></tr>
+        <tr><td>存储</td><td>eMMC 128GB</td><td>放模型、放数据集都够</td></tr>
+        <tr><td>系统</td><td>官方默认 Android 12；可选 Ubuntu 20.04 / Debian 11</td><td><strong>必须换 Ubuntu / Debian，Android 做不了这套工具链</strong></td></tr>
+        <tr><td>散热</td><td>12V + 5V 风扇口，工作 0~70℃</td><td>NPU 满载必须加散热，不然会降频</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    拿到板子后实测的系统其实不是规格书里的 20.04，而是
+    <strong>Ubuntu 22.04.5</strong>，内核 <code>6.1.118 aarch64</code>。
+    这反而是好事：它自带 Python 3.10，正好对上 RKNN 工具链的 cp310 wheel，
+    省掉了一大截编译 Python 的麻烦。
+  </p>
+
+  <figure>
+    <img src="../assets/img/edge-drone-rk3588.jpg" alt="俯视角度：多旋翼无人机悬在室内，中央装着球形激光雷达，下方木板上是一块带黑色散热片的 RK3588 开发板，地面是蓝色，旁边有两个绿色凳子">
+    <figcaption>
+      这就是它最终要待的地方——无人机下方那块<strong>带黑色散热片的板子就是 RK3588</strong>。
+      注意那片散热片：NPU 连续推理时会烫，散热不是可选项。
+      此刻整套系统还挂在室内做地面联调，没有真正起飞
+    </figcaption>
+  </figure>
+
+  <h2 id="usb">二、这台板子最大的坑：USB 口</h2>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>六个 USB 口，只有一个能喂饱 D435i。</strong>
+      规格书里 6 个口看着热闹，实际只有一个标准 USB3.0 Host 座子（直出、1.5A），
+      一个是 USB3.0 OTG，剩下四个是 2.0mm-4P 排针——那些排针挂在内部 HUB 上，
+      全是 USB2.0。D435i 的 RGB + 深度双流必须走那个唯一的 USB3.0 座子，
+      插错口就直接掉到 480M。
+    </div>
+  </div>
+
+  <p>
+    这一点在后面第 2 篇会讲得很细——因为我自己就在"线和口"上栽了半天，
+    一度以为是驱动没编好，其实是手上那根标着"5A"的紫色线根本是 USB2.0 快充线。
+    先把这个概念放这里：<strong>USB 带宽是这套系统的硬约束，不是调参能救的</strong>。
+  </p>
+
+  <h2 id="why">三、为什么不能用"一个大模型"实时检测</h2>
+
+  <p>
+    最自然的想法是：既然要"看懂"，那就上一个视觉语言模型（VLM），
+    比如 Qwen-VL 这类，直接问它"画面里有什么"。
+    但我把瑞芯微官方的 benchmark 和 <code>rknn_model_zoo</code> 的实测数据拉出来一对，
+    这个想法当场就不成立了。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th></th><th>检测模型（YOLO11n）</th><th>视觉语言模型（Qwen3-VL-2B）</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>单帧 / 单次耗时</td><td>8~16 ms</td><td>3~5 秒（光图像编码就 2.1~2.9 秒）</td></tr>
+        <tr><td>输出</td><td>框 + 类别 + 置信度</td><td>一段自然语言描述</td></tr>
+        <tr><td>能做的活</td><td>实时跟踪、计数、越界报警</td><td>语义理解、异常描述、决策解释</td></tr>
+        <tr><td>跑法</td><td>每帧都跑</td><td>只能关键帧触发</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    两者差了<strong>大约 300 倍</strong>。300 倍不是"优化一下就能抹平"的差距，
+    是两个物种。让 VLM 去逐帧做检测，结果就是每帧卡 3 秒，
+    无人机早就撞墙了。反过来让 YOLO 去做语义描述，它根本没这个能力。
+  </p>
+
+  <figure>
+    <img src="../assets/img/edge-d435i-mount.jpg" alt="无人机机身上的 RealSense D435i 特写：白色三目相机模块，三个镜头横向排列，中间是红外投影器，上方是散热片和球形激光雷达，机身是黑色碳纤维板">
+    <figcaption>
+      D435i 装在无人机上的样子。它负责"看"，而真正决定"怎么用看到的"是板子上的算力分配——
+      <strong>相机只要一开，数据就是每秒几十帧地涌进来，架构必须在第一行代码之前就想清楚</strong>
+    </figcaption>
+  </figure>
+
+  <h2 id="decision">四、最终决定：快慢双链路</h2>
+
+  <p>
+    所以架构收敛成一句话：<strong>快的归快，慢的归慢，两路结果汇进同一个业务层</strong>。
+  </p>
+
+  <ol>
+    <li>
+      <strong>快链路</strong>：YOLO11n / YOLO11s 跑在 NPU 上，8~16ms 一帧，
+      负责实时框出目标、给出类别和置信度。这是这套系统的主力，
+      也是接下来几篇要一路打通的东西。
+    </li>
+    <li>
+      <strong>慢链路</strong>：Qwen3-VL-2B 跑在 NPU 上（走 RKLLM），3~5 秒一次，
+      只在关键帧触发——比如检测到异常、需要一段语义描述时。
+      它不参与实时控制，只回答"这是什么情况"。
+    </li>
+    <li>
+      <strong>业务层</strong>：把两路结果合起来，做跟踪、计数、越界报警、推流。
+      快链路保证不漏，慢链路负责讲清楚。
+    </li>
+  </ol>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>这套架构的依据不是拍脑袋，是两篇实测数据的交叉验证。</strong>
+      瑞芯微官方给的是 NPU 理论算力，<code>rknn_model_zoo</code> 给的是板端单帧耗时；
+      两边对上之后，"VLM 不能逐帧跑"这个结论才敢写下来。
+      做端侧 AI 第一课：<strong>先量时间，再谈架构</strong>。
+    </div>
+  </div>
+
+  <h2 id="versions">五、一个必须背下来的"版本三元组"</h2>
+
+  <p>
+    端侧部署最常见的翻车方式，是 PC 上转换一切正常、板子上一加载就报错。
+    根因几乎永远是版本没对上。这里有三个版本必须严格一致，我把它叫"三元组"：
+  </p>
+
+  <ol>
+    <li>PC 转换端：<code>rknn-toolkit2 == 2.3.0</code>（只支持 x86_64 Ubuntu，Python 3.10）</li>
+    <li>板端内核驱动：<code>rknpu2</code></li>
+    <li>板端运行时：<code>librknnrt.so</code></li>
+  </ol>
+
+  <p>
+    板子上装不了完整的 <code>rknn-toolkit2</code>，只能装
+    <code>rknn-toolkit-lite2</code>（负责加载 <code>.rknn</code> 推理）。
+    但这次我们实测发现 aarch64 版的完整 toolkit2 在板子上也能跑转换，
+    于是模型转换干脆在板子上做了——省掉一台 x86 主机，也避开了跨机版本不一致。
+    这段踩坑在第 3 篇细讲。
+  </p>
+
+  <h2 id="roadmap">六、五个里程碑</h2>
+
+  <p>
+    我把整件事拆成 M0 到 M5，每一步都有明确的"通过判据"——
+    没有判据的阶段不算完成，这是从前面几篇踩坑攒下的规矩。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>阶段</th><th>内容</th><th>通过判据</th><th>状态</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>M0</td><td>相机出图</td><td>D435i 在 USB3.0 下稳定数帧 ≈15fps</td><td>✅</td></tr>
+        <tr><td>M1</td><td>NPU 跑通 YOLO11n</td><td>demo 检出 bus / person 且置信度合理</td><td>✅</td></tr>
+        <tr><td>M2</td><td>实时流接入检测</td><td>相机帧喂给模型，测出端到端 FPS</td><td>✅</td></tr>
+        <tr><td>M3</td><td>自定义数据重训 + 量化</td><td>（COCO 现成类别够用，本阶段跳过）</td><td>—</td></tr>
+        <tr><td>M4</td><td>双链路联动</td><td>快慢两路结果汇入业务层</td><td>待做</td></tr>
+        <tr><td>M5</td><td>工程化</td><td>自启 / 看门狗 / 重连 / 上报</td><td>待做</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这一组手记就按这个顺序写：第 2 篇讲 M0（相机出图），
+    第 3 篇讲 M1（模型转换），第 4 篇讲 M2（实时链路与测速），
+    第 5 篇讲识别效果的调优与现场验收。
+    M4/M5 是后面的事——地基没打牢之前，不急着盖楼。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="../posts/">← 返回手记索引</a>
+    <a class="btn btn-primary" href="edge-ai-02-realsense-bringup.html">下一篇：让 D435i 出图 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 端侧 AI 部署手记</span>
+    <span>最近更新：2026-11-20</span>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.1 兆的 YOLO11n：把模型装进 NPU · 端侧 AI 部署手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/edge-ai-03-rknn-convert.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="端侧 AI 部署手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/edge-ai-03-rknn-convert.html">
+<meta name="description" content="RK3588 上装 RKNN 工具链、把 yolo11n.onnx 转成 4.1M 的 INT8 rknn 模型，中间踩过 numpy 2.x、torch/onnxruntime 缺失和 librknnrt.so 软链三个坑，最后 demo 检出 bus/person。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 端侧 AI 部署</div>
+    <h1>4.1 兆的 YOLO11n：把模型装进 NPU</h1>
+    <div class="post-meta">
+      <span>2026-11-20</span>
+      <span class="dot">·</span>
+      <span class="tag done">M1 通过</span>
+      <span class="tag">RKNN</span>
+      <span class="tag">INT8 量化</span>
+      <span class="tag">版本三元组</span>
+      <span class="tag">排障</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    M1 的目标：让 NPU 跑通一个 YOLO11n，用官方 demo 检出 bus 和 person。
+    这一篇的主角不是模型，而是<strong>工具链的版本</strong>——
+    PyTorch、ONNX、numpy 这些看似"配角"的库，任何一个版本不对，
+    转换都会在半路炸掉。
+  </p>
+
+  <h2 id="precheck">一、先给 NPU 体检</h2>
+
+  <p>
+    动手之前先确认三个版本对得上。板子上读驱动和运行时版本：
+  </p>
+
+  <pre>NPU driver version: 0.9.8
+librknnrt version: 2.3.2
+Python 3.10.12</pre>
+
+  <p>
+    这三个数字就是第 1 篇说的"版本三元组"的实物。
+    转换工具我选了 <code>2.3.2</code>，和板端运行时对齐——
+    这是最关键的一条：<strong>转换用的 toolkit 版本必须和板端 librknnrt 匹配</strong>。
+  </p>
+
+  <h2 id="install">二、装工具链：找包就花了不少时间</h2>
+
+  <p>
+    板端推理用的是 <code>rknn-toolkit-lite2</code>，负责加载 <code>.rknn</code>。
+    这个包<strong>不在 PyPI 上</strong>，<code>pip install</code> 直接搜是搜不到的，
+    得去瑞芯微的官方仓库下对应的 aarch64 cp310 wheel。
+    而且文件名一个字符都不能改——改了就被 pip 判为非法 wheel。
+  </p>
+
+  <pre><span class="c"># 先装 lite2（板端推理用）</span>
+python3 -m pip install ./rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+<span class="c"># 再装完整 toolkit2（板端也能转换，--no-deps 避免依赖冲突）</span>
+python3 -m pip install --no-deps ./rknn_toolkit2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl</pre>
+
+  <p>
+    装完后逐个 import 验证，<code>lite2 OK</code>、<code>toolkit2 OK</code> 都打印出来才算数。
+    但 import toolkit2 会连带 import torch，于是引出第二个坑。
+  </p>
+
+  <h2 id="deps">三、第三个坑：依赖的版本连锁反应</h2>
+
+  <p>
+    转换脚本 import toolkit2 时报缺 <code>torch</code>。
+    我一开始判断错了，以为"转换只需要 onnx 不需要 torch"，结果补了 torch 又缺 onnxruntime，
+    补完 onnxruntime 又撞上 numpy 2.x 的 ABI 不兼容。
+    正确的依赖组合是一次装齐、版本锁死：
+  </p>
+
+  <pre>python3 -m pip install \
+    torch==2.2.0 \
+    onnx==1.16.1 onnxoptimizer==0.3.8 protobuf==3.20.3 \
+    scipy==1.9.3 \
+    onnxruntime==1.16.3 \
+    fast-histogram \
+    numpy==1.25.2 \
+    --timeout 60 -i https://pypi.org/simple</pre>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong><code>numpy==1.25.2</code> 这一行是血泪。</strong>
+      中途 numpy 被某个依赖悄悄升到了 <code>2.2.6</code>，
+      转换时直接报 <code>numpy.dtype size changed</code>——
+      RKNN 的二进制扩展是按 numpy 1.x 的 ABI 编的，
+      numpy 2.x 换了 ABI，两边对不上。
+      强制降回 1.25.2 才消停。<strong>端侧工具链对 numpy 版本极其敏感，别让它自动升级</strong>。
+    </div>
+  </div>
+
+  <h2 id="convert">四、转换：ONNX → INT8 RKNN</h2>
+
+  <p>
+    依赖齐了，转换本身反而是最快的一步。用官方 <code>rknn_model_zoo</code>
+    里的 yolo11 转换脚本，把 <code>yolo11n.onnx</code> 转成 INT8 量化的 rknn：
+  </p>
+
+  <pre>cd ~/rknn_model_zoo/examples/yolo11/python
+python3 convert.py ../model/yolo11n.onnx rk3588 i8 ../model/yolo11n.rknn</pre>
+
+  <p>
+    参数里 <code>i8</code> 就是 INT8 量化——把浮点权重压成 8 位整数，
+    模型小、速度快，代价是精度有轻微损失。转换过程中会打出一堆 outliner / dtype int8 的警告，
+    <strong>这些是 INT8 量化的正常提示，不是错误</strong>，别看到警告就停。
+  </p>
+
+  <pre>-rw-r--r-- 1 ztl ztl 4.1M yolo11n.rknn</pre>
+
+  <p>
+    4.1M——一个能在 NPU 上实时跑的目标检测模型，只有四兆。
+    这就是端侧的魅力：模型压缩到这个体积，才能塞进 16GB 内存的板子里反复推理。
+  </p>
+
+  <h2 id="softlink">五、第四个坑：软链没建，demo 加载失败</h2>
+
+  <p>
+    转换成功后跑官方 demo 验证，结果在初始化运行时报错：
+  </p>
+
+  <pre>OSError: /usr/lib64/librknnrt.so: cannot open shared object file: No such file or directory</pre>
+
+  <p>
+    根因是我带了 <code>--target rk3588</code>，这让 toolkit2 走了"远程连板子"的分支，
+    去找 <code>/usr/lib64/librknnrt.so</code>——但库实际装在 <code>/usr/lib/librknnrt.so</code>。
+    板子本来就是本地推理，本不该走那条分支。最省事的修法是建个软链指过去：
+  </p>
+
+  <pre>LIB=$(find /usr /home/ztl -name "librknnrt.so" 2&gt;/dev/null | head -n1)
+sudo mkdir -p /usr/lib64
+sudo ln -sf "$LIB" /usr/lib64/librknnrt.so
+sudo ldconfig
+ls -l /usr/lib64/librknnrt.so <span class="c"># 应看到指向 /usr/lib/librknnrt.so 的箭头</span></pre>
+
+  <h2 id="result">六、M1 的通过判据</h2>
+
+  <pre>python3 yolo11.py --model_path ../model/yolo11n.rknn --target rk3588 --img_save</pre>
+
+  <pre>IMG: bus.jpg
+person @ (109 236 223 536) 0.894
+person @ (212 240 284 509) 0.847
+person @ (476 229 559 521) 0.831
+person @ (79 359 116 515)  0.448
+bus    @ (91 135 552 435)  0.944
+Detection result save to ./result/bus.jpg</pre>
+
+  <p>
+    4 个 person + 1 个 bus，框的位置和置信度都对。<strong>M1 通过</strong>，
+    NPU 推理链路彻底打通。注意这些置信度都在 0.45 以上，
+    这是后面第 5 篇判断"识别准不准"的基准线。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>这一篇的三个坑是同一个模式：版本和路径。</strong>
+      numpy ABI、库文件路径、工具链分支——没有一个是模型或算法问题。
+      把"版本三元组"和依赖版本锁死写下来，下次换板子照着装能省一整天。
+    </div>
+  </div>
+
+  <h2 id="table">坑与现象对照</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现象</th><th>我以为是</th><th>其实是</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>lite2</code> pip 搜不到</td><td>包名记错了</td><td>不在 PyPI，要去官方仓库下 aarch64 wheel</td></tr>
+        <tr><td>import toolkit2 缺 torch</td><td>转换不需要 torch</td><td>toolkit2 内部依赖 torch，必须装 2.2.0</td></tr>
+        <tr><td><code>numpy.dtype size changed</code></td><td>模型坏了</td><td>numpy 被升到 2.x，ABI 不兼容，降回 1.25.2</td></tr>
+        <tr><td>demo 报 <code>/usr/lib64/librknnrt.so</code> 找不到</td><td>驱动没装</td><td><code>--target</code> 走了远程分支，建软链指到实际库路径</td></tr>
+        <tr><td>转换时一堆 int8 警告</td><td>转换失败</td><td>INT8 量化的正常提示，不是错误</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="post-footer">
+    <a class="btn" href="edge-ai-02-realsense-bringup.html">← 上一篇：让 D435i 出图</a>
+    <a class="btn btn-primary" href="edge-ai-04-realtime-pipeline.html">下一篇：相机接上模型 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 端侧 AI 部署手记</span>
+    <span>最近更新：2026-11-20</span>
+  </div>
+</footer>
+
+</body>
+</html>

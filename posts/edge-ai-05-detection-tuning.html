@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>"识别不准"先别急着重训：阈值、类别与三类原因 · 端侧 AI 部署手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/edge-ai-05-detection-tuning.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="端侧 AI 部署手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/edge-ai-05-detection-tuning.html">
+<meta name="description" content="端侧检测画面里概率低、识别错时怎么定位：先查置信度阈值 0.25、再核对 COCO 80 类能力边界、最后区分阈值/模型/场景域差异三类原因，附完整的现象对照表。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 端侧 AI 部署</div>
+    <h1>"识别不准"先别急着重训：阈值、类别与三类原因</h1>
+    <div class="post-meta">
+      <span>2026-11-20</span>
+      <span class="dot">·</span>
+      <span class="tag done">已定位</span>
+      <span class="tag">置信度阈值</span>
+      <span class="tag">COCO 80 类</span>
+      <span class="tag">现场验收</span>
+      <span class="tag">排障</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    系统跑起来、画面上能看到框之后，下一个问题几乎是必然的：
+    <strong>"怎么感觉识别概率很低，好多还识别错了？"</strong>
+    这一篇讲遇到这句话时我怎么想——顺序很重要，
+    因为"<strong>识别不准</strong>"至少对应三种完全不同的原因，解法南辕北辙。
+  </p>
+
+  <figure>
+    <img src="../assets/img/edge-detect-closeup.jpg" alt="近距离拍摄显示器画面：标题 D435i + YOLO11n 的检测窗口，一个人举着键盘，画面中 person、keyboard、chair 被蓝色框框住，带类别名和置信度数值，窗口上下边缘还能看到终端打印的检测结果">
+    <figcaption>
+      现场检测画面特写：<code>person</code>、<code>keyboard</code>、<code>chair</code>
+      都被框了出来，框上带类别和置信度。
+      这类画面里"看着乱"的框，很多并不是模型不行，而是阈值太低把没把握的框也画了出来
+    </figcaption>
+  </figure>
+
+  <h2 id="first">一、第一反应不是重训，是先看阈值</h2>
+
+  <p>
+    我翻了官方 <code>yolo11.py</code> 的后处理参数，答案就摆在那里：
+  </p>
+
+  <pre>OBJ_THRESH = <span class="n">0.25</span>   <span class="c"># 置信度阈值：25% 把握就画框</span>
+NMS_THRESH = <span class="n">0.45</span>   <span class="c"># 非极大值抑制的重叠阈值</span></pre>
+
+  <p>
+    脚本直接复用了默认值，所以画面上会把一堆 0.25~0.5 的"勉强像"的框全画出来——
+    <strong>看起来就是乱识别、概率低</strong>。真正的目标置信度其实不低：
+    第 3 篇用 <code>bus.jpg</code> 静态图测时，检出 <code>bus 0.944</code>、
+    <code>person 0.894 / 0.847 / 0.831</code>，都是 0.8 以上。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>这条反证很关键：静态图置信度高，说明模型和 INT8 量化是健康的。</strong>
+      问题出在"实时场景 + 低阈值"的组合上，不是模型坏了。
+      所以第一步永远是<strong>把阈值提上去看效果</strong>——一条命令、一分钟就能验证，
+      比重训几天的成本高下立判。
+    </div>
+  </div>
+
+  <h2 id="thresh">二、调阈值：先备份，再改一个数</h2>
+
+  <pre>cd ~/rknn_model_zoo/examples/yolo11/python
+cp yolo11.py yolo11.py.bak
+sed -i 's/^OBJ_THRESH = 0.25/OBJ_THRESH = 0.5/' yolo11.py
+grep -n 'OBJ_THRESH' yolo11.py</pre>
+
+  <p>
+    从 0.25 提到 0.5，低于 50% 把握的框直接不画。<strong>不动模型、不动量化、不动检测逻辑</strong>，
+    有 <code>.bak</code> 随时能还原。改完重跑，画面应该立刻干净下来：
+  </p>
+
+  <pre>python3 -u realsense_yolo11.py --frames 100000 --show</pre>
+
+  <p>
+    <code>--frames 100000</code> 让它一直跑，<code>--show</code> 打开画面窗口。
+    注意这条命令要在<strong>板子接的显示器本地终端</strong>里敲，不是在 SSH 里——
+    窗口只会出现在运行它的那台机器的屏幕上。
+  </p>
+
+  <h2 id="classes">三、第二件事：搞清楚模型到底能认什么</h2>
+
+  <p>
+    如果提了阈值，某个东西还是识别错了，第二件事是<strong>核对能力边界</strong>。
+    这个 <code>yolo11n.rknn</code> 用的是 COCO 数据集的标准 80 类，
+    写死在 <code>yolo11.py</code> 的 <code>CLASSES</code> 里，<strong>只有这 80 类，多一个都不行</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>类别组</th><th>具体目标</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>人 / 交通</td><td>person、bicycle、car、motorbike、aeroplane、bus、train、truck、boat、traffic light、fire hydrant、stop sign、parking meter、bench</td></tr>
+        <tr><td>动物</td><td>bird、cat、dog、horse、sheep、cow、elephant、bear、zebra、giraffe</td></tr>
+        <tr><td>随身物品</td><td>backpack、umbrella、handbag、tie、suitcase</td></tr>
+        <tr><td>运动用品</td><td>frisbee、skis、snowboard、sports ball、kite、baseball bat、baseball glove、skateboard、surfboard、tennis racket</td></tr>
+        <tr><td>餐饮 / 食物</td><td>bottle、wine glass、cup、fork、knife、spoon、bowl、banana、apple、sandwich、orange、broccoli、carrot、hot dog、pizza、donut、cake</td></tr>
+        <tr><td>家具 / 家电 / 其他</td><td>chair、sofa、pottedplant、bed、diningtable、toilet、tvmonitor、laptop、mouse、remote、keyboard、cell phone、microwave、oven、toaster、sink、refrigerator、book、clock、vase、scissors、teddy bear、hair drier、toothbrush</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>如果对着相机举的东西不在这 80 类里，模型硬要往上套，就会"乱识别 + 低置信度"。</strong>
+      比如一个异形物件，它可能瞎猜成 <code>bottle</code> 或 <code>cup</code>，置信度还很低。
+      这种情况调阈值救不了——<strong>要么换能识别它的模型，要么重训自己的模型</strong>。
+      先想清楚"我要检测的到底是什么"，这是调参还是重训的分水岭。
+    </div>
+  </div>
+
+  <h2 id="three">四、把"识别不准"拆成三类原因</h2>
+
+  <p>
+    按概率从高到低排列，每一类的确认手段和解法都不一样：
+  </p>
+
+  <ol>
+    <li>
+      <strong>阈值太低（最常见）。</strong>画面上一堆 0.25~0.5 的框。
+      确认手段：看终端打印的置信度分布。解法：提到 0.5 甚至 0.6。
+    </li>
+    <li>
+      <strong>模型能力不够。</strong>目标是 COCO 80 类之外的东西，
+      或者要用 yolo11n 这种最小的 n 模型去扛复杂场景。
+      确认手段：核对第 3 节那张类别表。解法：换 yolo11s，或用自己的数据重训。
+    </li>
+    <li>
+      <strong>场景域差异。</strong>COCO 是自然场景照片，
+      而 D435i 拍的是室内、特殊光照、近距离——模型没那么有把握。
+      确认手段：拿一张标准图（如 bus.jpg）在同样链路上测，置信度明显更高就是域差异。
+      解法：采集真实场景数据微调。
+    </li>
+  </ol>
+
+  <h2 id="table">现象对照表</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现象</th><th>说明什么</th><th>怎么处理</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>提阈值后误检大幅减少、剩下的框都在 0.5 以上</td><td>主因是阈值，问题解决</td><td>收工，想要更严可调到 0.6</td></tr>
+        <tr><td>框全没了 / 真人也框不到</td><td>目标本身置信度低于阈值</td><td>降回 0.4，或换 yolo11s</td></tr>
+        <tr><td>某个特定东西总是认错</td><td>它不在 COCO 80 类里</td><td>重训自己的模型</td></tr>
+        <tr><td>静态图准、实时画面乱</td><td>场景域差异</td><td>采真实场景数据微调</td></tr>
+        <tr><td>置信度普遍 0.2~0.4 且类别乱跳</td><td>既低阈值又有域差异</td><td>先提阈值再判断，别一次改两个变量</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="next">五、这一组到这里，以及还没做的</h2>
+
+  <p>
+    从 M0 到 M2，我手里已经有了一套<strong>能在板子上实时跑的目标检测系统</strong>：
+    相机出图、NPU 推理、实时流接入、现场能看到带框的画面，FPS 23.6。
+    回头看，真正吃时间的全是工程细节——线的规格、库的路径、文件的传输方式、版本的 ABI，
+    没有一处是模型算法本身。
+  </p>
+
+  <ul>
+    <li><strong>M3 重训：</strong>如果目标不在 COCO 80 类里，才需要采数据、标注、重训、再量化。</li>
+    <li><strong>M4 双链路：</strong>把 VLM 慢链路接进来，让系统除了"框出什么"还能"说清这是什么情况"。</li>
+    <li><strong>M5 工程化：</strong>开机自启、崩溃自拉起、相机断线重连、结果上报——真正上无人机前的最后一关。</li>
+    <li><strong>还没飞过：</strong>所有验证都是室内地面状态，振动、气流、供电波动是另一套输入。</li>
+  </ul>
+
+  <div class="post-footer">
+    <a class="btn" href="edge-ai-04-realtime-pipeline.html">← 上一篇：相机接上模型</a>
+    <a class="btn" href="../posts/">返回手记索引 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 端侧 AI 部署手记</span>
+    <span>最近更新：2026-11-20</span>
+  </div>
+</footer>
+
+</body>
+</html>

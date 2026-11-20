@@ -46,6 +46,71 @@
   <div class="wrap-wide">
 
     <div class="section-head">
+      <h2>端侧 AI 部署：RK3588 + D435i 目标检测</h2>
+      <span>5 篇 · 2026-11-20</span>
+    </div>
+
+    <p style="margin:-6px 0 0;font-size:14px;line-height:1.75;color:var(--text-soft);max-width:760px">
+      这组写的不是算法，是<strong>把一个检测模型真正装进板子、接上相机、在显示器上看到框</strong>的全过程。
+      按依赖顺序排：架构 → 相机出图 → 模型转换 → 实时链路 → 识别调优。
+      四篇里有三篇半在跟环境搏斗——线材、库路径、文件传输，实测数字都留在文里。
+    </p>
+
+    <div class="section-head" style="margin-top:26px">
+      <h3 style="font-size:15px;font-weight:650;margin:0;color:var(--text-soft)">按部署顺序读</h3>
+      <span>M0 → M2 已跑通</span>
+    </div>
+
+    <div class="log-list">
+
+      <a class="log-item" href="edge-ai-01-architecture.html">
+        <span class="log-when">01</span>
+        <span>
+          <span class="log-title">端侧塞不下一个大模型：RK3588 目标检测的快慢双链路</span>
+          <span class="log-desc">VLM 单帧 3~5 秒、YOLO 8~16ms，差 300 倍——所以拆成快检测 + 慢语义。硬件基线、USB 口的坑、版本三元组和 M0~M5 路线图一次讲清。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="edge-ai-02-realsense-bringup.html">
+        <span class="log-when">02</span>
+        <span>
+          <span class="log-title">被一根线卡了半天：让 D435i 在 RK3588 上出图</span>
+          <span class="log-desc">RSUSB 后端绕开内核、clone 断流换 HTTP/1.1 + 加速；换口还是 480M，真凶是那根标着"5A"的 USB2.0 快充线。命令行数帧 143 帧收尾。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="edge-ai-03-rknn-convert.html">
+        <span class="log-when">03</span>
+        <span>
+          <span class="log-title">4.1 兆的 YOLO11n：把模型装进 NPU</span>
+          <span class="log-desc">lite2 不在 PyPI、import 缺 torch、numpy 被升到 2.x 引发 ABI 崩、demo 找不到 librknnrt.so——三个坑全是版本和路径。最后检出 bus/person。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="edge-ai-04-realtime-pipeline.html">
+        <span class="log-when">04</span>
+        <span>
+          <span class="log-title">14.88 到 23.61：让相机帧喂进模型，测出真实 FPS</span>
+          <span class="log-desc">Python 模块被装进 /usr/local/OFF、复制代码丢缩进插零宽空格、scp host key 冲突、相机首次枚举失败——提帧率后 FPS 冲到 23.6，瓶颈转移到 NPU。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="edge-ai-05-detection-tuning.html">
+        <span class="log-when">05</span>
+        <span>
+          <span class="log-title">识别不准先别急着重训：阈值、类别与三类原因</span>
+          <span class="log-desc">置信度阈值默认 0.25 才是"概率低"的元凶；核对 COCO 80 类能力边界，把识别不准拆成阈值/模型/域差异三类，附完整现象对照表和现场检测图。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+    </div>
+
+    <div class="section-head" style="margin-top:44px">
       <h2>雷电鸟：100 kg 级光伏清洗无人机</h2>
       <span>5 篇 · 2026-11-13</span>
     </div>
