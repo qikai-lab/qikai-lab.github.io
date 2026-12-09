@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>散点收成地图：FAST-LIO2 的六道关，和三个不报错的地方 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-03-fastlio-mapping.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-03-fastlio-mapping.html">
+<meta name="description" content="上一篇点云是散的，这一篇把它收成一张地图。RK3588 上跑 FAST-LIO2 的六道关：SDK2 动态库、子模块编译、CustomMsg 类型、map_file_path 缩进、writeBinary 说谎，以及离线 bag 为什么喂不进去。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>散点收成地图</h1>
+    <div class="post-meta">
+      <span>2026-12-09</span>
+      <span class="dot">·</span>
+      <span class="tag done">地图已出</span>
+      <span class="tag">FAST-LIO2</span>
+      <span class="tag">RK3588</span>
+      <span class="tag">Mid-360S</span>
+      <span class="tag">建图</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    上一篇的结尾是「点云在屏幕上转了」。但那是<strong>散的</strong>——
+    每一帧都是当下这一瞬看到的东西，雷达一转身，上一帧就没了。
+  </p>
+
+  <p>
+    这一篇是散点变成地图的过程。第一次跑通是在 11 月 17、18 两天，
+    中间卡了整整一个下午加一个上午；这次是第二遍，目标是<strong>不再重复那六次撞墙</strong>。
+  </p>
+
+  <p>
+    六道关里，只有三道会给你报错。<strong>另外三道一声不响，只是让结果不对</strong>——
+    那三道才是这篇真正要写的。
+  </p>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>关于这篇里的图。</strong>
+      下面几张 RViz 照片是三段建图实录的原始照片，拍的是<strong>第一次跑通那一次</strong>的屏幕
+      （画面底部能看到 <code>ROS Elapsed: 274.60</code> 和 <code>286.14</code>）。
+      同一条链路、同一块板、同一台 Mid-360S，这次重跑没有重拍——
+      写在这里是因为<strong>这些照片证明的是「链路能通」，不是「这一次也在通」</strong>。
+    </div>
+  </div>
+
+  <h2 id="sdk">一、教程没写的那一步：SDK2 的动态库</h2>
+
+  <p>
+    按教程第一条命令下去，驱动直接起不来：
+  </p>
+
+  <pre>Could not load library dlopen error:
+liblivox_lidar_sdk_shared.so: cannot open shared object file</pre>
+
+  <p>
+    这句话的读法很关键。它不是说「没装 SDK2」，而是说
+    <strong>系统在运行时找不到这个 .so</strong>。我这边的事实是：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>查什么</th><th>结果</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>ls /usr/local/lib | grep livox</code></td>
+          <td>有 <code>liblivox_lidar_sdk_shared.so</code></td>
+          <td>库在，而且是 aarch64 的，架构没问题</td>
+        </tr>
+        <tr>
+          <td><code>ldconfig -p | grep livox</code></td>
+          <td><strong>空</strong></td>
+          <td>动态库缓存里没有它。文件存在，但系统看不见</td>
+        </tr>
+        <tr>
+          <td><code>echo $LD_LIBRARY_PATH</code></td>
+          <td>空</td>
+          <td>也没有手动指路</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    三条合起来才定位得准：<strong>文件在、缓存没刷、路径没配</strong>，所以运行时就找不到。
+    修法是两条，一起做：
+  </p>
+
+  <pre>sudo ldconfig
+echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib' >> ~/.bashrc
+source ~/.bashrc</pre>
+
+  <p>
+    判据只有一条：<code>ldconfig -p | grep livox</code> <strong>从空变成有输出</strong>。
+    在它还是空的时候，后面所有的操作都是白做。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>为什么教程里没有这一步。</strong>
+      作者的环境里 SDK2 大概是用别的方式装进系统路径的，所以这一步在他的机器上是「已经发生过的既成事实」。
+      <strong>教程写的是「他做了哪些操作」，不是「他的机器上已经存在什么」</strong>——
+      这两者的差，就是换一块板子之后要重新踩一遍的部分。
+      在 x86 上装 ROS 包很少有这类问题，aarch64 上因为有大量 <code>/usr/local/lib</code> 下的手工编译产物，这类问题会反复出现。
+    </div>
+  </div>
+
+  <h2 id="build">二、编译：三个不能省的参数</h2>
+
+  <pre>source /opt/ros/humble/setup.bash
+source ~/livox_ws/install/setup.bash
+
+mkdir -p ~/fastlio_ws/src
+cd ~/fastlio_ws/src
+git clone https://github.com/Ericsii/FAST_LIO_ROS2.git --recursive
+
+cd ~/fastlio_ws
+rosdep install --from-paths src --ignore-src -y
+colcon build --symlink-install --parallel-workers 2</pre>
+
+  <p>
+    三个参数各管一件事，而且<strong>每一个省掉都会以「看起来像别的问题」的方式失败</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>参数</th><th>省掉的后果</th><th>为什么容易误判</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>--recursive</code></td>
+          <td>子模块（ikd-Tree）是空目录，编译报一堆找不到的源文件</td>
+          <td>错误指向 FAST-LIO 自己的代码，看着像版本不兼容或者移植版有 bug</td>
+        </tr>
+        <tr>
+          <td><code>--symlink-install</code></td>
+          <td>改 <code>src/</code> 里的 yaml 不生效，运行时读的是 <code>install/</code> 里的旧副本</td>
+          <td><strong>不报错</strong>，只是行为跟你的修改无关。这是三个里最坑的一个</td>
+        </tr>
+        <tr>
+          <td><code>--parallel-workers 2</code></td>
+          <td>默认按核数并行，链接阶段内存撑爆，进程被 kill</td>
+          <td>日志停在半截、没有错误信息，看着像代码崩了。查 <code>dmesg | grep -i oom</code> 才有线索</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第二条值得多说一句，因为它决定了后面所有「改参数」的行为有没有意义。
+    用 <code>--symlink-install</code> 编译过之后，<code>install/</code> 里的配置是指向源码的链接；
+    没加这个参数，它就是一份<strong>复制品</strong>。所以你改哪一份、程序读哪一份，是两件事：
+  </p>
+
+  <pre># 程序实际读的是这一份（launch 日志里 --params-file 指的名字）
+~/fastlio_ws/install/fast_lio/share/fast_lio/config/mid360.yaml
+
+# 你以为自己改的是这一份
+~/fastlio_ws/src/FAST_LIO_ROS2/config/mid360.yaml</pre>
+
+  <p>
+    两条路径长得几乎一样，中间只差 <code>install</code> 和 <code>src</code>。
+    <strong>改完没反应的时候，第一步不是怀疑参数值，是确认你改的文件和程序读的文件是同一个。</strong>
+  </p>
+
+  <h2 id="yaml">三、mid360.yaml：只确认五个，别的一个不动</h2>
+
+  <p>
+    配置目录里有 <code>avia</code>、<code>horizon</code>、<code>mid360</code>、<code>ouster64</code>、<code>velodyne</code> 五份，
+    Mid-360S 直接用自带的 <code>mid360.yaml</code>。
+  </p>
+
+  <p>
+    第一次跑通<strong>不要调参</strong>。这不是保守——同时改三项，出了效果你分不清是谁起的作用，
+    等于把一次成功的实验变成了四次失败的实验。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>参数</th><th>值</th><th>它错的时候会怎样</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>common.lid_topic</code></td>
+          <td><code>/livox/lidar</code></td>
+          <td>少一个斜杠就订阅不到；<strong>不报错</strong>，只是不出发</td>
+        </tr>
+        <tr>
+          <td><code>common.imu_topic</code></td>
+          <td><code>/livox/imu</code></td>
+          <td>IMU 没有数据，<code>IMU Initial Done</code> 永远不会打印</td>
+        </tr>
+        <tr>
+          <td><code>preprocess.lidar_type</code></td>
+          <td><code>1</code></td>
+          <td>Livox 系列固定为 1。填错会按别的雷达格式解析，出来是乱码点</td>
+        </tr>
+        <tr>
+          <td><code>preprocess.timestamp_unit</code></td>
+          <td><code>3</code></td>
+          <td><strong>不要动</strong>。单位错了不报错，只会让位姿慢慢发散</td>
+        </tr>
+        <tr>
+          <td><code>mapping.extrinsic_est_en</code></td>
+          <td><code>true</code></td>
+          <td>让算法在线估计雷达与 IMU 的外参。第一次跑通就该让它自己估</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    存图那两项也一并设好，虽然这一节还用不上：
+  </p>
+
+  <pre>pcd_save:
+  pcd_save_en: true
+  interval: -1          # -1 = 只在结束时存一份，不是每 N 帧存一个</pre>
+
+  <p>
+    <code>interval: -1</code> 单独说一句：见到过有人填 10、填 50，那是「每 N 帧存一个 pcd」，
+    走一圈能给你几百个碎片文件。<strong>第一次建图要的是一张完整地图，不是一堆切片</strong>，所以必须是 -1。
+  </p>
+
+  <h2 id="custommsg">四、第一个不报错的地方：<code>CustomMsg</code> 还是 <code>PointCloud2</code></h2>
+
+  <p>
+    启动雷达的 launch 文件有两个，名字只差三个字母：
+  </p>
+
+  <pre>ros2 launch livox_ros_driver2 msg_MID360s_launch.py    # 发 CustomMsg ← FAST-LIO 只认这个
+ros2 launch livox_ros_driver2 rviz_MID360s_launch.py   # 发 PointCloud2 ← 只适合用 RViz 看点云</pre>
+
+  <p>
+    <strong>对 RViz 来说两种都能显示，看起来一模一样。</strong>
+    这就是它危险的地方：你在 RViz 里看到点云在转，会以为链路是通的，
+    但 FAST-LIO 那边一帧都收不到。
+  </p>
+
+  <p>
+    我是在离线回放 bag 的时候才把这个坑钉死的。当时的现象是一组三条，只挑一条看都会判断错：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>看到的</th><th>第一反应</th><th>实际含义</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>IMU Initial Done</code> 不打印</td>
+          <td>IMU 没接上？</td>
+          <td>IMU 是好的。<strong>它在等点云</strong>，点云没到就不初始化</td>
+        </tr>
+        <tr>
+          <td><code>/Odometry</code> 没有频率</td>
+          <td>算法没跑起来</td>
+          <td>节点活着，只是没有输入</td>
+        </tr>
+        <tr>
+          <td>反复刷 <code>lidar loop back, clear buffer</code></td>
+          <td>雷达时间戳回绕了？</td>
+          <td><strong>这行来自 IMU 回调，不是雷达</strong>。它出现恰恰证明 IMU 有数据、点云没有</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第三条是那天最有用的一个认知：<strong>日志的出处比日志的字面意思重要</strong>。
+    同一行字，如果它是从 IMU 回调里打的，它证明的就是 IMU 活着——
+    跟「雷达有问题」的直觉正好相反。
+  </p>
+
+  <pre>ros2 topic info /livox/lidar
+# 正确：livox_ros_driver2/msg/CustomMsg
+# 错误：sensor_msgs/msg/PointCloud2  → 换回 msg_MID360s_launch.py 重录/重启</pre>
+
+  <p>
+    顺带一个同类的小坑：<code>ros2 topic hz</code> 正常的时候大概是
+    <strong>点云 10 Hz、IMU 200 Hz、<code>/Odometry</code> 10 Hz</strong>（实测 std dev 0.005）。
+    另外如果 <code>ros2 topic info</code> 显示 <code>Publisher count: 2</code>，
+    说明同一个驱动被开了两次——两个进程抢同一个网口，症状是数据时有时无。
+  </p>
+
+  <h2 id="save">五、第二个不报错的地方：<code>map_file_path</code> 的缩进</h2>
+
+  <p>
+    这一节是整篇里唯一让我真正卡了半天的地方。
+  </p>
+
+  <p>
+    现象是：调用存图服务，FAST-LIO <strong>直接崩了</strong>。
+  </p>
+
+  <pre>[pcl::PCDWriter::writeBinary] Error during open!
+terminate called after throwing an instance of 'pcl::IOException'</pre>
+
+  <p>
+    第一反应是「路径的目录不存在」或者「没写权限」，于是去建目录、改绝对路径、改权限——
+    <strong>全都没用</strong>。因为真正的原因根本不在路径值上。
+  </p>
+
+  <p>
+    我当时把配置文件里跟存图有关的行打印出来看，才发现问题：
+  </p>
+
+  <pre>pcd_save:
+  pcd_save_en: true
+  interval: -1
+            map_file_path: "./test.pcd"      ← 12 个空格，它成了 pcd_save 的子项</pre>
+
+  <p>
+    <code>map_file_path</code> 被缩进成了 <code>pcd_save</code> 的下级，
+    而代码读的是<strong>顶层</strong>的 <code>map_file_path</code>。
+    读不到 → 空字符串 → <code>writeBinary("")</code> → 打不开文件 → 抛异常。
+  </p>
+
+  <p>
+    这个错最阴的地方在于：<strong>肉眼看不出来</strong>。
+    12 个空格和 8 个空格在同一行里、同一种字体下，几乎是一样的宽度。
+    而且这类配置多半是从网页上粘贴过来的，粘贴过程本身就可能把空格吞掉或者多加。
+  </p>
+
+  <p>判断方法不用眼睛，用数字：</p>
+
+  <pre>CFG=~/fastlio_ws/install/fast_lio/share/fast_lio/config/mid360.yaml
+awk '{match($0,/^ */); print RLENGTH": "$0}' $CFG | grep -w map_file_path</pre>
+
+  <p>
+    输出开头的数字就是这一行的前导空格数。<strong>判断标准只有一个：它要和 <code>pcd_save:</code> 那一行同列</strong>，
+    不能比它更靠右。<code>pcd_save:</code> 有几个空格，<code>map_file_path</code> 就应该是几个。
+    我这份文件里最终生效的值是 <strong>8 格</strong>，而改之前是 <strong>12 格</strong>——
+    差的这四格让它从「同级」变成了「子项」。
+  </p>
+
+  <p>改法（注意改的是程序真正读的那一份）：</p>
+
+  <pre>CFG=~/fastlio_ws/install/fast_lio/share/fast_lio/config/mid360.yaml
+PCD=/home/ztl/fastlio_ws/PCD/test.pcd
+
+mkdir -p ~/fastlio_ws/PCD
+sed -i -E "s|^[[:space:]]*map_file_path:.*|        map_file_path: \"$PCD\"|" $CFG
+
+# 改完再数一遍：数字应该和 pcd_save: 那一行一样
+awk '{match($0,/^ */); print RLENGTH": "$0}' $CFG | grep -w map_file_path</pre>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>还有一个前提：FAST-LIO 只在启动时读一次配置。</strong>
+      改完不重启，新路径不会生效——你会以为 sed 没起作用，然后去改别的地方。
+      <strong>改 yaml → 重启 → 再调存图</strong>，顺序不能反。
+    </div>
+  </div>
+
+  <h2 id="lying">六、第三个不报错的地方：<code>writeBinary</code> 会说谎</h2>
+
+  <p>
+    这一条比上一条更值得记，因为它决定你<strong>信不信自己的成功提示</strong>。
+  </p>
+
+  <p>
+    修好缩进之后，调用存图服务，返回是这样的：
+  </p>
+
+  <pre>$ ros2 service call /map_save std_srvs/srv/Trigger
+response:
+  std_srvs.srv.Trigger_Response(success=True, message='Map saved.')</pre>
+
+  <p>
+    到这一步，如果直接收工，就会漏掉一个事实：<strong>代码里没有检查 <code>writeBinary</code> 的返回值</strong>。
+    写失败它也是 <code>success=True</code>。
+  </p>
+
+  <p>
+    所以在写盘失败的那个下午，我拿到的每一条回执都是「保存成功」，
+    而磁盘上那张 pcd 只有 <strong>538 KB</strong>——那是一次排错过程里存下的残片。
+    真正走满 30 秒之后重新存，才是 <strong>3.9 MB</strong>，点云是满的。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>唯一可信的判据是文件本身，不是返回值。</strong>
+      <code>ls -lh</code> 看大小、<code>pcl_viewer</code> 看内容。
+      一个 <code>success: true</code> 加一个 538 KB 的文件，说明「服务活着、写盘失败」，
+      而不是「保存成功但内容少」。
+      这条经验可以推而广之：<strong>凡是「返回成功」和「结果存在」是两条独立证据的环节，只认后者。</strong>
+    </div>
+  </div>
+
+  <h2 id="grow">七、地图是怎么长出来的</h2>
+
+  <p>
+    下面两张是同一段建图的两个时刻，手机上拍的是屏幕，画面底部就是 FAST-LIO 自己打的
+    <code>ROS Elapsed</code>。它比墙上时间有用——它说明<strong>算法已经连续跑了多久</strong>。
+  </p>
+
+  <figure>
+    <img src="../assets/img/fastlio-rviz-map-1119b.jpg" alt="RViz2 屏幕照片：左侧 Displays 面板中 Fixed Frame 为 camera_init，Global Status 显示 OK；中间是斜视角的点云，能看出厂房地面、柱子和右侧一堵墙，颜色由紫到绿到黄按高度分布；窗口底部 Time 一栏显示 ROS Elapsed: 274.60">
+    <figcaption>
+      274.60 秒。第一次看见「结构」——不再是零散的点，而是有地面、有柱子、有高度的一小块空间。
+      斜着拍是因为这时候地图只展开了一个方向，还没铺开
+    </figcaption>
+  </figure>
+
+  <figure>
+    <img src="../assets/img/fastlio-rviz-map-1119.jpg" alt="RViz2 屏幕照片：同一界面下点云明显变宽，左侧出现整面墙和钢架结构，颜色从紫到黄分层；底部显示 ROS Elapsed: 286.14">
+    <figcaption>
+      286.14 秒，十二秒之后。变化不在中间，在<strong>边缘</strong>——
+      左边那面墙和钢架是新出现的。这就是「在线建图」的实际观感：
+      地图不是一次画出来的，是随着雷达移动一帧一帧贴上去的
+    </figcaption>
+  </figure>
+
+  <p>
+    颜色不是强度，是<strong>高度</strong>。从紫到绿到黄是一根竖直的色带，
+    所以色带的弯折等于地形的高差：绿黄交界的地方往往是台子或者地面塌陷的边缘。
+    明白这一点之后，一张点云图能读出的信息比看上去多。
+  </p>
+
+  <p>
+    走完一圈、把视角拉到俯视，地图会闭成一个矩形：
+  </p>
+
+  <figure>
+    <video controls preload="metadata" playsinline poster="../assets/img/fastlio-rviz-loopclosed-poster.jpg">
+      <source src="../assets/video/fastlio-rviz-loopclosed.mp4" type="video/mp4">
+      你的浏览器不支持 video 标签，可以直接
+      <a href="../assets/video/fastlio-rviz-loopclosed.mp4">下载这段视频</a>。
+    </video>
+    <figcaption>
+      301.93 秒，回到起点。这一下是整条链上最有成就感的一刻，也是最容易骗人的一刻——
+      <strong>看起来方方正正，但它到底准不准，光看图是判断不了的</strong>
+    </figcaption>
+  </figure>
+
+  <h2 id="closed">八、走完一圈，到底验证了什么</h2>
+
+  <p>
+    FAST-LIO2 <strong>没有回环检测</strong>。位姿是一路积分推下来的，每一帧的误差都会带进下一帧。
+    所以「走闭合回路、回到起点」不是仪式，它是这套算法<strong>唯一能自我检验的动作</strong>。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>回到起点看到什么</th><th>说明</th><th>接下来</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>墙和墙对得上</td>
+          <td>这一圈的累积误差小，配置基本对</td>
+          <td>可以存 pcd 了</td>
+        </tr>
+        <tr>
+          <td>同一个墙角出现两条</td>
+          <td><strong>累积漂移，这是正常的</strong>，只是量大小的问题</td>
+          <td>绕 Z 转 = 陀螺零偏没估好；单向平移 = 尺度或外参有问题</td>
+        </tr>
+        <tr>
+          <td>走到一半就歪了、分层</td>
+          <td>不是漂移，是那一段直接崩了</td>
+          <td>回看那一段的输入：走太快、经过玻璃、IMU 掉帧</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    中间那行是这套东西最重要的一条认知：<strong>漂移不是 bug，是这类算法的固有属性</strong>。
+    没有回环检测、没有 GNSS、没有外部基准的时候，能做到的是「局部一致、整体缓慢漂移」。
+    想消掉它得另外加东西，不是调参数能解决的。
+  </p>
+
+  <h2 id="honest">九、这张图证明了什么，没证明什么</h2>
+
+  <p>
+    我要把边界写清楚，因为「地图出来了」这句话太容易被当成「定位准了」。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现在可以说的</th><th>依据</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>整条链路是通的</td>
+          <td>雷达 10 Hz、IMU 200 Hz、<code>/Odometry</code> 10 Hz 稳定输出</td>
+        </tr>
+        <tr>
+          <td>算法在这块板子上跑得动</td>
+          <td>连续跑满 300 秒以上没有掉帧崩溃，地图在长</td>
+        </tr>
+        <tr>
+          <td>地图能存下来</td>
+          <td><code>/home/ztl/fastlio_ws/PCD/test.pcd</code>，3.9 MB，<code>pcl_viewer</code> 能打开</td>
+        </tr>
+        <tr>
+          <td>离线回放也能复现</td>
+          <td>重录了 CustomMsg 类型的包，<code>ros2 bag play</code> 后 <code>/Odometry</code> 照常出频率</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现在还不能说的</th><th>缺什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>「地图和实际尺寸一致」</td>
+          <td>没有量过任何一段真实距离去对账。<strong>看着方，不等于尺寸对</strong></td>
+        </tr>
+        <tr>
+          <td>「外参是准的」</td>
+          <td><code>extrinsic_est_en</code> 还是 <code>true</code>，让算法自己估的，没标定过</td>
+        </tr>
+        <tr>
+          <td>「时间同步没问题」</td>
+          <td><code>time_sync_en</code> 还关着，靠雷达内部时间戳</td>
+        </tr>
+        <tr>
+          <td>「装到飞机上也这样」</td>
+          <td><strong>这一段是雷达放在台面上跑的</strong>，没有振动、没有电机磁场、没有机身遮挡</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    最后一行是下一篇的入口。台面上跑通，说明<strong>软件链路</strong>是对的；
+    装到机身上之后，会多出两个新的变量：<strong>振动</strong>（会让 IMU 的角速度全是噪声）
+    和<strong>外参</strong>（雷达和 IMU 之间那几厘米、几度的安装误差）。
+    这两个变量的引入，才是「定位能不能拿去喂飞控」的真正分界线。
+  </p>
+
+  <h2 id="next">十、下一步</h2>
+
+  <p>
+    到这里，这架飞机有了两个能力：能自己站住（01），能看见世界（02、03）。
+    但它还不会<strong>自己决定往哪走</strong>。
+  </p>
+
+  <p>
+    下一篇是把规划器装上去——拉 <code>ego-planner-swarm</code> 的 ROS 2 分支、20 个包、
+    在 RK3588 上编译，然后先在仿真里让它规划出一条绕开障碍的轨迹。
+    到那时候 <code>/Odometry</code> 这个 10 Hz 的位姿就不只是屏幕上的一个数字，
+    它是规划器的输入。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="newdrone-02-lidar-pointcloud.html">← 上一篇：把雷达再点亮一次</a>
+    <a class="btn btn-primary" href="intern-drone-week03-fastlio.html">同一条链路的第一次 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 雷电鸟实习手记</span>
+    <span>最近更新：2026-12-09</span>
+  </div>
+</footer>
+
+</body>
+</html>
