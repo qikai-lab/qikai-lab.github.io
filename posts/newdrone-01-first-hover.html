@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>它先得自己站得住：一架 6S 四旋翼的装机与首次悬停 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-01-first-hover.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-01-first-hover.html">
+<meta name="description" content="新机只装了飞控、电调和 6S 电池，第一次离地 60 秒。记录机架选择、六道上电检查、参数页里那些读得出和读不出的东西，以及没有日志时哪些结论不能下。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>它先得自己站得住</h1>
+    <div class="post-meta">
+      <span>2026-11-25</span>
+      <span class="dot">·</span>
+      <span class="tag done">已首飞</span>
+      <span class="tag">装机</span>
+      <span class="tag">飞控配置</span>
+      <span class="tag">首飞检查</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    又搭了一架。这次是全新的机体：四根电机、四个全包围的桨保护罩、一圈碳纤维叠层中心板，
+    底下四条细长腿。电池是 6S，装上去之前它只是一堆零件。
+  </p>
+
+  <p>
+    这一篇记录的是<strong>从"零件"到"它能自己稳住"</strong>这一段。
+    后面要装的雷达、机载电脑、要跑的规划，全都排在它后面——
+    原因很简单：<strong>一架自己都站不住的飞机，你没法在它上面调任何上层的东西</strong>。
+    上层出问题时你会分不清，是算法错了，还是这台机器本来就在抖。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>先把边界说清楚：这一篇没有飞行日志。</strong>
+      下面所有判断来自三处——装机照片、QGC 参数页、以及一段 60 秒的手机录像。
+      凡是没有日志支撑的话，我会明确标出来"这只是看着像"。
+      等它飞稳了、能安全录日志了，振动和频域那一套才有意义。
+    </div>
+  </div>
+
+  <h2 id="what">一、这架飞机现在有什么，没有什么</h2>
+
+  <p>
+    先把机体看清楚。这架的形态和之前那架完全不同：<strong>每个电机外面套一个圆形笼式护罩</strong>，
+    上下两圈钢丝环加竖向支撑，四个罩子拼起来几乎包住了整个桨盘。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-top.jpg" alt="斜俯视角：一架黑色四旋翼停在柏油路面上，四个电机各带一个圆形笼式桨保护罩，中心是碳纤维叠层机架，蓝色 6S 电池用扎带绑在中间，四根细长脚架撑在地面">
+    <figcaption>
+      斜俯视能看清全部结构：四个<strong>圆形笼式护罩</strong>、中心碳纤维叠层、
+      中间那块蓝色的是 <strong>6S 电池</strong>（扎带绑死，出线是黄色 XT60）、
+      四条细长腿把机身撑离地面约一掌高。
+      护罩不是装饰——它决定了这架飞机<strong>可以在离人很近的地方飞</strong>，
+      也意味着桨尖始终被约束在一圈环里，桨流形态和裸桨机不一样
+    </figcaption>
+  </figure>
+
+  <p>
+    这一版装机只放了四样东西：<strong>飞控、四合一电调、6S 电池、GPS/罗盘模块</strong>。
+    没有机载电脑，没有雷达，没有云台，没有图传。
+    中心板上那块斜插的小板是 GPS 模块的支脚，不是算力板——
+    这架现在是一台<strong>纯粹的"会飞的平台"</strong>，除了自己稳住，别的什么都不会。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-front.jpg" alt="正面平视角：无人机停在柏油路上，能看见护罩的侧面结构、四片桨叶、机身下方垂下的电池与线束、以及四条细长脚架的落地姿态">
+    <figcaption>
+      正面这个角度能看出<strong>重心落在了哪</strong>：电池挂在中心板下方，
+      整机的质量集中在四个护罩围出来的中心区。
+      这一点在后面很重要——<strong>重心的位置决定了悬停时四个电机各自要出多少力</strong>，
+      而不对称的出力，就是振动和漂移的第一个来源
+    </figcaption>
+  </figure>
+
+  <h2 id="check">二、上电之前，六道检查</h2>
+
+  <p>
+    装机完成不等于可以通电。这六项里任何一项错了，轻则起飞就翻，重则在地面就把桨打坏。
+    顺序不能乱：<strong>前面的错了，后面的检查全部白做</strong>。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>#</th><th>检查</th><th>判据（不是"看起来对"，是能量出来的）</th><th>错了会怎样</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td>电机编号与转向</td>
+          <td>在 QGC 的 Actuators 里逐个点转，<strong>编号顺序与转向都得对上</strong>机架定义</td>
+          <td>起飞瞬间翻车，通常连带烧一个电调</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>正反桨方向</td>
+          <td>桨叶上的字样朝上；顺时针电机配反桨，逆时针配正桨</td>
+          <td>升力效率腰斩，飞机在地上打转</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>机架类型（SYS_AUTOSTART）</td>
+          <td>QGC → 机架 → 选 Generic Quadcopter → <strong>应用并重启</strong></td>
+          <td>混控矩阵错，电机按错误的几何分配推力</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>传感器校准</td>
+          <td>加速度计六面、磁罗盘、水平校准，全部通过且无红字</td>
+          <td>姿态估计有常值偏差，悬停时持续往一个方向偏</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>遥控器通道与飞行模式</td>
+          <td>QGC 里拨杆动、<strong>每个模式开关都切得到</strong>，且有一个是 Stabilized</td>
+          <td>想接管时切不回来</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td>失控保护</td>
+          <td>拔遥控器电源，看飞控是否按预设动作（返航/降落）</td>
+          <td>信号一断，飞机带着最后一帧指令飞走</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第 3 项值得单独讲，因为它的形式最"不像"一个关键配置。QGC 里点一下机架图标，
+    看起来只是选了个外观，实际上它改的是 <code>SYS_AUTOSTART</code>——
+    这个参数决定了飞控用<strong>哪一套混控矩阵</strong>：四个电机在机体坐标系里的位置、
+    各自的旋转方向、以及 roll/pitch/yaw/thrust 四个通道如何分配到每个电机上。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-qgc-frame.jpg" alt="显示器上的 QGroundControl 机架选择界面：左侧是设置导航栏，中间是各类机架的图标网格（Airshipship、Autogyro、Balloon、Flying Wing、Helicopter、Hexarotor、Octorotor、Plane、Quadrotor 等），顶部提示已连接 Generic Quadcopter，需选择机架后点击应用并重启">
+    <figcaption>
+      QGC 的机架选择页。顶部那行提示是关键：
+      <strong>"You have connected a Generic Quadcopter. 要更改配置，请在下方选择所需的机架，然后点击'应用并重启'"</strong>。
+      注意最后四个字——<strong>应用并重启</strong>。混控矩阵在启动时装载，
+      改完不重启等于没改，而界面不会拦你
+    </figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>"改了参数但行为没变"，第一个要怀疑的是没重启。</strong>
+      机架、混控、输出映射这一类参数，都是在飞控启动时一次性绑定到输出通道上的。
+      界面上显示已保存、参数页也读到了新值，但正在运行的混控器还是旧的那一套。
+      这一类"保存成功但不生效"，在配置飞控时出现的频率远高于真的写失败。
+    </div>
+  </div>
+
+  <h2 id="params">三、参数页：读得出来的，和读不出来的</h2>
+
+  <p>
+    校准做完，Sensors 这一页是唯一能"看见飞控内部状态"的地方。
+    它比 3D 模型页有用得多——<strong>3D 模型只告诉你它以为自己在哪，参数页告诉你它拿什么在算</strong>。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-px4-sensors.jpg" alt="显示器上的 PX4 参数列表界面，左侧是分类导航，右侧逐行列出参数名、数值和说明，可以看到 IMU_GYRO_CUTOFF 40.0 Hz、IMU_GYRO_NF0_FRQ 26.2 Hz、IMU_GYRO_NF0_BW 5.0 Hz、IMU_INTEG_RATE 250 Hz 等">
+    <figcaption>
+      这架飞机的 Sensors 参数页。<strong>第一屏就有信息量</strong>：
+      陷波已经配好了（<code>IMU_GYRO_NF0_FRQ 26.2 Hz</code> / <code>BW 5.0 Hz</code>），
+      陀螺低通在 <code>40.0 Hz</code>。这不是出厂默认值，是上一架飞机用频域实测趟出来的一套设置，
+      这架直接沿用了
+    </figcaption>
+  </figure>
+
+  <p>几行值得逐条读的：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th style="width:33%">参数</th><th style="width:20%">本机值</th><th>它在管什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>IMU_GYRO_CUTOFF</code></td>
+          <td>40.0 Hz</td>
+          <td>陀螺低通。数值越低越"干净"但相位滞后越大，<strong>这个值是在噪声和延迟之间取的平衡点</strong></td>
+        </tr>
+        <tr>
+          <td><code>IMU_GYRO_NF0_FRQ</code> / <code>_BW</code></td>
+          <td>26.2 Hz / 5.0 Hz</td>
+          <td>第一个固定陷波：在 26.2 Hz 附近挖一个宽 5 Hz 的坑。<strong>这个频率不是猜的</strong>，是上一架飞机测出来的机架结构共振点</td>
+        </tr>
+        <tr>
+          <td><code>IMU_GYRO_NF1_FRQ</code></td>
+          <td>0.0 Hz</td>
+          <td>第二个陷波<strong>没启用</strong>。只有一个陷波在工作</td>
+        </tr>
+        <tr>
+          <td><code>IMU_GYRO_FFT_EN</code></td>
+          <td>Disabled</td>
+          <td>自动频域分析关着。也就是说<strong>陷波频率是写死的，不会跟着电机转速自己跑</strong></td>
+        </tr>
+        <tr>
+          <td><code>IMU_INTEG_RATE</code></td>
+          <td>250 Hz</td>
+          <td>姿态积分率，常规值</td>
+        </tr>
+        <tr>
+          <td><code>IMU_GYRO_RATEMAX</code></td>
+          <td>800 Hz</td>
+          <td>陀螺数据发布率上限，比默认更激进，内环能拿到更密的样本</td>
+        </tr>
+        <tr>
+          <td><code>SENS_BOARD_X/Y/Z_OFF</code></td>
+          <td>0 / 0 / −0.0109 rad</td>
+          <td>飞控板相对机体的微小安装倾角补偿。Z 轴 −0.0109 rad ≈ <strong>−0.6°</strong>，是水平校准记下来的</td>
+        </tr>
+        <tr>
+          <td><code>SENS_EN_LL40LS</code> 等七个</td>
+          <td>全部 Disabled</td>
+          <td>激光测距、空速管、声呐——<strong>一个都没有</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这些值里，大部分是"上一架飞机的经验搬过来了"，不需要重新论证。
+    但最后一行不一样，它值得单独说——
+    <strong>这架飞机的传感器清单里，没有任何一个下视测距源</strong>。
+  </p>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>没有下视测距，意味着低空定高只剩气压计。</strong>
+      气压计测的是<strong>绝对气压</strong>，而贴地飞行时桨流会把地面上的空气压下去，
+      机体周围形成一个局部高压区，飞控读到的"高度"就偏了——飞机越靠近地面、转速越高，偏得越多。
+      这正是上一架飞机"侧飞速度一快就掉高、松杆又回去"的物理根源之一。
+      这架如果也贴地飞，<strong>掉高会比上一架更明显</strong>，因为连测距的兜底都没有。
+    </div>
+  </div>
+
+  <p>
+    还有一件<strong>参数页读不出来</strong>的事，必须说清楚：
+    上面那些值只保证<strong>控制器按预期的方式计算</strong>，
+    它完全不保证<strong>这架机器的四个电机出力对称</strong>。
+    重心偏了、某个护罩变形、某颗电机轴承不顺、某根桨轻微变形——
+    这些在参数页里一行字都不会有，只能靠飞起来看。
+  </p>
+
+  <h2 id="sensor-chain">四、它现在靠什么在飞</h2>
+
+  <p>
+    把上面那张参数表翻译成结构，就是下面这张图。
+    虚线框是这架飞机<strong>没有</strong>的东西——它们不是"待配置"，是物理上没有装。
+  </p>
+
+  <div class="diagram-box">
+    <svg viewBox="0 0 680 350" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="传感器到执行器的链路图：左侧五个传感器中，陀螺加速度计、气压计、GPS罗盘三个实线框为已装，下视测距与空速管两个虚线框为未安装；中间是EKF2状态估计与姿态位置控制器；右侧是混控矩阵、四合一电调、四个电机">
+      <defs>
+        <marker id="ar" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
+          <path d="M0,0 L7,3.5 L0,7 z" fill="#94a3b8"/>
+        </marker>
+      </defs>
+
+      <text x="8" y="14" font-size="10.5" fill="#94a3b8" font-family="system-ui">本机传感器</text>
+      <text x="214" y="14" font-size="10.5" fill="#94a3b8" font-family="system-ui">状态估计与控制</text>
+      <text x="430" y="14" font-size="10.5" fill="#94a3b8" font-family="system-ui">出力</text>
+
+      <!-- 已装传感器 -->
+      <rect x="8" y="26" width="160" height="42" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+      <rect x="8" y="26" width="4" height="42" rx="2" fill="#2563eb"/>
+      <text x="22" y="44" font-size="11.5" font-weight="700" fill="#1e3a8a" font-family="system-ui">IMU 陀螺 + 加速度计</text>
+      <text x="22" y="60" font-size="10" fill="#64748b" font-family="system-ui">姿态与角速度的唯一来源</text>
+
+      <rect x="8" y="78" width="160" height="42" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+      <rect x="8" y="78" width="4" height="42" rx="2" fill="#2563eb"/>
+      <text x="22" y="96" font-size="11.5" font-weight="700" fill="#1e3a8a" font-family="system-ui">气压计</text>
+      <text x="22" y="112" font-size="10" fill="#64748b" font-family="system-ui">高度唯一的参考</text>
+
+      <rect x="8" y="130" width="160" height="42" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+      <rect x="8" y="130" width="4" height="42" rx="2" fill="#2563eb"/>
+      <text x="22" y="148" font-size="11.5" font-weight="700" fill="#1e3a8a" font-family="system-ui">GPS + 磁罗盘</text>
+      <text x="22" y="164" font-size="10" fill="#64748b" font-family="system-ui">水平位置与航向</text>
+
+      <!-- 未安装 -->
+      <rect x="8" y="182" width="160" height="42" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+      <text x="22" y="200" font-size="11.5" font-weight="700" fill="#94a3b8" font-family="system-ui">下视测距　未安装</text>
+      <text x="22" y="216" font-size="10" fill="#b0bac7" font-family="system-ui">四种测距模块全部关闭</text>
+
+      <rect x="8" y="234" width="160" height="42" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+      <text x="22" y="252" font-size="11.5" font-weight="700" fill="#94a3b8" font-family="system-ui">空速管　未安装</text>
+      <text x="22" y="268" font-size="10" fill="#b0bac7" font-family="system-ui">两种空速计全部关闭</text>
+
+      <!-- 汇聚线 -->
+      <path d="M168,47 H184" stroke="#cbd5e1" fill="none"/>
+      <path d="M168,99 H184" stroke="#cbd5e1" fill="none"/>
+      <path d="M168,151 H184" stroke="#cbd5e1" fill="none"/>
+      <path d="M184,47 V151" stroke="#cbd5e1" fill="none"/>
+      <path d="M184,99 H212" stroke="#94a3b8" fill="none" marker-end="url(#ar)"/>
+
+      <!-- EKF2 -->
+      <rect x="212" y="60" width="166" height="78" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+      <text x="228" y="84" font-size="11.5" font-weight="700" fill="#312e81" font-family="system-ui">EKF2 状态估计</text>
+      <text x="228" y="102" font-size="10" fill="#475569" font-family="system-ui">三路信号融合成姿态与位置</text>
+      <text x="228" y="120" font-size="10" fill="#94a3b8" font-family="system-ui">缺测距时，高度全靠气压计</text>
+
+      <path d="M295,138 V176" stroke="#94a3b8" fill="none" marker-end="url(#ar)"/>
+
+      <!-- 控制器 -->
+      <rect x="212" y="176" width="166" height="78" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+      <text x="228" y="200" font-size="11.5" font-weight="700" fill="#312e81" font-family="system-ui">姿态 / 位置控制器</text>
+      <text x="228" y="218" font-size="10" fill="#475569" font-family="system-ui">串级 PID，输出四个控制量</text>
+      <text x="228" y="236" font-size="10" fill="#94a3b8" font-family="system-ui">roll · pitch · yaw · thrust</text>
+
+      <path d="M378,215 H414" stroke="#94a3b8" fill="none" marker-end="url(#ar)"/>
+
+      <!-- 输出链 -->
+      <rect x="414" y="60" width="258" height="196" rx="9" fill="#fffbeb" stroke="#fde68a"/>
+      <text x="430" y="84" font-size="11.5" font-weight="700" fill="#78350f" font-family="system-ui">混控矩阵（SYS_AUTOSTART）</text>
+      <text x="430" y="102" font-size="10" fill="#64748b" font-family="system-ui">把 4 个控制量拆成 4 路推力</text>
+      <line x1="430" y1="116" x2="656" y2="116" stroke="#fde68a"/>
+      <text x="430" y="138" font-size="11.5" font-weight="700" fill="#78350f" font-family="system-ui">四合一电调</text>
+      <text x="430" y="156" font-size="10" fill="#64748b" font-family="system-ui">PWM / DShot 转三相驱动</text>
+      <line x1="430" y1="170" x2="656" y2="170" stroke="#fde68a"/>
+      <text x="430" y="192" font-size="11.5" font-weight="700" fill="#78350f" font-family="system-ui">四个电机 · 四片桨</text>
+      <text x="430" y="210" font-size="10" fill="#64748b" font-family="system-ui">出力不对称就在这里暴露</text>
+      <text x="430" y="236" font-size="10" fill="#b45309" font-family="system-ui">参数页管不到这一段</text>
+
+      <text x="8" y="306" font-size="10.5" fill="#94a3b8" font-family="system-ui">虚线框 = 物理上没有装，不是"待配置"</text>
+      <text x="8" y="324" font-size="10.5" fill="#94a3b8" font-family="system-ui">链路越往右，越只能靠"飞起来看"来验证</text>
+    </svg>
+  </div>
+
+  <p>
+    这张图解释了一件事：<strong>左边三个传感器全都能在参数页里查，右边四个电机一个都查不了</strong>。
+    所以"参数都配对了"离"能稳定悬停"还有整整一段距离，中间隔着的是机械对称性。
+  </p>
+
+  <h2 id="flight">五、60 秒：从地面到悬停</h2>
+
+  <p>
+    这是它第一次离地。全程 60 秒，手机横着拍的，位置在一条柏油路上。
+  </p>
+
+  <figure>
+    <video controls preload="metadata" playsinline poster="../assets/img/newdrone-first-hover-poster.jpg">
+      <source src="../assets/video/newdrone-first-hover.mp4" type="video/mp4">
+      你的浏览器不支持 video 标签，可以直接
+      <a href="../assets/video/newdrone-first-hover.mp4">下载这段视频</a>。
+    </video>
+    <figcaption>
+      第一次离地的完整 60 秒。<strong>前 10 秒它一直在地面</strong>——
+      不是在犹豫，是在等 GPS 收敛、等解锁条件满足。
+      大约第 12 秒离地，之后一直保持在同一个位置附近。
+      镜头会跟丢、会摇到围栏上，那是拍摄者在追着飞机转，不是飞机跑出去了
+    </figcaption>
+  </figure>
+
+  <p>按画面把这段时间切开，是这样：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>时间</th><th>画面里发生的事</th><th>能判什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>0 – 10 s</td>
+          <td>静止在地面，桨未转或怠速</td>
+          <td>解锁条件在等；这一段的时长本身是正常的，不是"卡住了"</td>
+        </tr>
+        <tr>
+          <td>≈12 s</td>
+          <td>离地，原地升到悬停高度</td>
+          <td><strong>起飞不翻 = 电机编号、转向、正反桨、机架类型四项全对</strong></td>
+        </tr>
+        <tr>
+          <td>12 – 40 s</td>
+          <td>定点悬停，位置基本不动</td>
+          <td>姿态环和高度环都在工作，没有持续漂移</td>
+        </tr>
+        <tr>
+          <td>40 – 58 s</td>
+          <td>继续悬停，镜头跟着摇</td>
+          <td>没有出现爬升或掉高的趋势</td>
+        </tr>
+        <tr>
+          <td>≈58 s</td>
+          <td>高度略降，接近落地</td>
+          <td>降落过程可控，不是掉下来</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>六十秒悬停不出事，证明的是一件事：这架飞机的"底子"是对的。</strong>
+      四项最容易致命的装机错误（电机顺序、转向、桨向、机架混控）只要错一项，
+      它根本飞不起来——不是飞得不好，是起不来。
+      所以这段视频的价值不在于"它飞得多稳"，而在于<strong>它把"装机错误"这个可能性整个排除了</strong>，
+      后面所有的调试都可以在一个正确的底子上做。
+    </div>
+  </div>
+
+  <p>
+    顺手记三条<strong>不带日志也能判断</strong>的现场判据，下次还用得上：
+  </p>
+
+  <ul>
+    <li>
+      <strong>听声音。</strong> 四个电机转速不一致时，会有一个持续的拍频（"嗡—嗡—"的周期性起伏），
+      周期大概一秒几次。声音是均匀的一条线，说明四个电机出力接近。
+    </li>
+    <li>
+      <strong>摸电机。</strong> 落地立刻摸四个电机外壳。<strong>四个温度应该差不多</strong>；
+      如果有一个明显烫，那不是参数问题，是那个电机/桨/电调里有东西不顺。
+    </li>
+    <li>
+      <strong>松杆看回中。</strong> 在自稳模式里轻推一下杆再松手，
+      飞机应该<strong>回到原来的姿态</strong>而不是继续往那个方向走。
+      回不来，说明姿态环的积分项在把偏差当成"需要保持的指令"。
+    </li>
+  </ul>
+
+  <h2 id="cant">六、没有日志，所以这些话现在不能说</h2>
+
+  <p>
+    这一段是写给以后翻回来的自己的。上面所有"稳"的判断，
+    都是<strong>肉眼 + 耳朵 + 一段 30fps 的手机视频</strong>得出的，
+    它的分辨率到此为止。下面这些结论，现在<strong>一条都不能下</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>想说的结论</th><th>为什么现在不能说</th><th>什么时候能说</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>"振动不大"</td>
+          <td>手机视频看不出 20–30 Hz 的机体振动，那正好是最要命的频段</td>
+          <td>录到 ULog，看 <code>vehicle_angular_velocity</code> 的 FFT</td>
+        </tr>
+        <tr>
+          <td>"26.2 Hz 陷波对这架也合适"</td>
+          <td>没有任何频域数据支撑。这架是<strong>新机架</strong>，共振点可能不在 26.2</td>
+          <td>同样是 FFT，看主峰落在哪一 Hz</td>
+        </tr>
+        <tr>
+          <td>"PID 调得不错"</td>
+          <td>悬停是最宽容的工况，看不出超调和相位裕度</td>
+          <td>做阶跃响应（快速打杆），看 <code>vehicle_rates_setpoint</code> 与实测的跟随</td>
+        </tr>
+        <tr>
+          <td>"续航大概 X 分钟"</td>
+          <td>这次只飞了 60 秒，没有电压曲线</td>
+          <td>完整放电一次，看 <code>battery_status</code> 的电压与电流积分</td>
+        </tr>
+        <tr>
+          <td>"贴地飞也不掉高"</td>
+          <td>没有测距源，气压计在地效区会被污染；这 60 秒高度也不够低</td>
+          <td>要么装下视测距，要么在 0.5 m 高度做定点保持并记录高度误差</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这张表的作用不是自我否定，是<strong>划一条线</strong>：
+    线左边是"已经排除掉的错误"，线右边是"还没有证据的东西"。
+    把它们混在一起，就是下一篇会写的那种情况——
+    <strong>拿着一个没验证的结论，去调一个本来没问题的参数</strong>。
+  </p>
+
+  <h2 id="next">七、下一步</h2>
+
+  <p>
+    这架飞机现在的定位很清楚：<strong>一台验证过的、能自己稳住的基础平台</strong>。
+    接下来要往上加的东西，全都是"它自己站得住"之后才有意义的：
+  </p>
+
+  <ol>
+    <li>
+      <strong>先录日志，把振动和频域补上。</strong>
+      这是唯一能把"看着稳"变成"知道为什么稳"的动作，也是唯一能判断 26.2 Hz 这个值
+      在新的机体上到底还成不成立的手段。
+    </li>
+    <li>
+      <strong>装下视测距。</strong>
+      这一项直接决定了它能不能贴地干活。没有它，任何低空的定高结论都靠不住。
+    </li>
+    <li>
+      <strong>装机载电脑 + 雷达。</strong>
+      到这一步它才从"会飞的平台"变成"能感知的平台"。
+      规划、避障那些东西，全排在它后面。
+    </li>
+    <li>
+      <strong>最后才是 Offboard。</strong>
+      让外部程序接管控制权，风险和前面三项不是一个量级——
+      前面错了是飞不稳，这一步错了是<strong>它不听你的</strong>。
+    </li>
+  </ol>
+
+  <p>
+    顺序不调换的理由只有一句：
+    <strong>每一层都要在下一层开始之前先被证明是对的</strong>。
+    跳一层，后面出的问题你就永远不知道是哪一层带进来的。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="leidianniao-05-debug-log.html">← 相关：一次上机的十三次误判</a>
+    <a class="btn btn-primary" href="../posts/">回到手记列表 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 雷电鸟实习手记</span>
+    <span>最近更新：2026-11-25</span>
+  </div>
+</footer>
+
+</body>
+</html>
