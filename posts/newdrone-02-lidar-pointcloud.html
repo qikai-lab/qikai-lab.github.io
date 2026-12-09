@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>把雷达再点亮一次：Mid-360S 从通电到点云的四步复现 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-02-lidar-pointcloud.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-02-lidar-pointcloud.html">
+<meta name="description" content="同一条 Mid-360S 链路走第二遍：网段、SDK2、驱动、json、launch 五步各自的可观测判据，以及三个不会报错却会让整条链路白走的地方。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>把雷达再点亮一次</h1>
+    <div class="post-meta">
+      <span>2026-12-09</span>
+      <span class="dot">·</span>
+      <span class="tag done">点云已出</span>
+      <span class="tag">Mid-360S</span>
+      <span class="tag">ROS 2</span>
+      <span class="tag">复现</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    第一次把 Mid-360S 点亮，是在另一台机器上折腾了两周才成的：
+    先在 Jetson 上卡住，换到 RK3588 之后当天下午才出点云。
+    那次留下的记录里，通是通了，但中间夹着太多「当时的偶然」——
+    正好是这张网卡、正好这个 IP、正好某一次重编把配置刷进去了。
+  </p>
+
+  <p>
+    所以这一次重跑，目标不是「再让它亮一次」，而是<strong>把那条链路压成一张检查单</strong>：
+    每一步都必须有一个<strong>可观测的判据</strong>，判据过了才算过，
+    不靠「感觉它应该没问题」。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>关于配图：</strong>这次重跑没有单独拍照，文中的台面、终端和 RViz 画面
+      用的仍是第一次跑通时留下的那几张——<strong>同一套流程、同一块板、同一台雷达</strong>，
+      参数与现象一致。如果哪天画面和参数对不上，以文字里的判据为准。
+    </div>
+  </div>
+
+  <h2 id="chain">一、这条链路上只有五个环节，但只有一个是真的难</h2>
+
+  <p>
+    从雷达通电到屏幕上出点云，中间是五段：
+    <strong>网络 → SDK → 驱动 → 配置 → 启动</strong>。
+    前四段里任何一段没通，最后一段都不会有点云，但<strong>失败的样子完全不同</strong>。
+  </p>
+
+  <p>
+    这就是为什么「没点云」这三个字没法直接拿来排查——
+    它至少对应五种情况，而这五种情况的确认手段一个都不重合。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th style="width:14%">环节</th><th style="width:36%">要确认什么</th><th style="width:50%">判据（必须能量出来）</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>网络</strong></td>
+          <td>板子和雷达在同一网段，且走的是同一张网卡</td>
+          <td><code>ping 192.168.1.100</code> 通，<strong>且</strong> <code>ip route</code> 里到雷达网段的出口就是那张网卡</td>
+        </tr>
+        <tr>
+          <td><strong>SDK2</strong></td>
+          <td>底层通信库装到了动态链接器能找到的地方</td>
+          <td><code>ls /usr/local/lib | grep livox</code> 有输出</td>
+        </tr>
+        <tr>
+          <td><strong>驱动</strong></td>
+          <td>ROS 2 节点编出来了</td>
+          <td><code>ros2 pkg executables livox_ros_driver2</code> 列出可执行文件</td>
+        </tr>
+        <tr>
+          <td><strong>配置</strong></td>
+          <td><code>host_ip</code> 填的是<strong>雷达能看到的那张网卡</strong>的 IP</td>
+          <td>驱动启动日志里打印的绑定地址，和 <code>ip addr</code> 里那张网卡的地址一致</td>
+        </tr>
+        <tr>
+          <td><strong>启动</strong></td>
+          <td>数据真的以 10 Hz 往外吐</td>
+          <td><code>ros2 topic hz /livox/lidar</code> 稳定在 10 左右，<strong>不是空</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这张表里，前四行都能「看起来像通了」。只有最后一行是硬的：
+    <strong><code>hz</code> 有数值，就是有数据；<code>hz</code> 是空的，前面全部白做</strong>。
+  </p>
+
+  <h2 id="net">二、网络这一段，先别急着装东西</h2>
+
+  <p>
+    雷达接 DC 9~27 V（这台是电池直接供电，宽压，不需要额外的电源模块），
+    网口出一根网线到板子。板子这边第一步是<strong>认清自己有哪些网口</strong>：
+  </p>
+
+<pre>ip addr
+<span class="dim"># 常见名字：eth0 / eno1 / enp108s0，接雷达的是哪个，只能看这里</span></pre>
+
+  <p>
+    然后给那张网卡加一个和雷达同网段的地址。这台用的是 <code>192.168.1.0/24</code>，
+    板子给 <code>192.168.1.150</code>，雷达是 <code>192.168.1.100</code>：
+  </p>
+
+<pre>sudo ip addr add 192.168.1.150/24 dev eth0
+sudo ip link set eth0 up
+ping -c 3 192.168.1.100</pre>
+
+  <figure>
+    <img src="../assets/img/mid360-bench-power.jpg" alt="实验台实拍：绿色防静电台垫上摆着电池包、黑色电源适配器、网线与各种转接线，右上方是笔记本电脑，屏幕上开着接入教程">
+    <figcaption>
+      这台面就是全部条件：<strong>电池（9~27 V 宽压直接喂雷达）、一根网线、一块板</strong>。
+      没有 USB、没有串口、没有「插上就认出来」——<strong>它只认 IP</strong>。
+      换句话说，网络这一段不通，后面四个环节连开始的机会都没有
+    </figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>ping 通了，不等于数据能进来。</strong>
+      板子上常常不止一张网卡：WiFi 一张、有线一张，有的还有雷达专用的一张。
+      <code>ping</code> 走的是内核路由表，驱动绑的是<strong>某个具体地址的 socket</strong>，
+      这两件事可以同时对、也可以各自对一半。
+      所以判据必须是两条：<strong>能 ping 通</strong>，<strong>并且</strong>到雷达网段的出口就是那张网卡。
+    </div>
+  </div>
+
+  <h2 id="sdk">三、SDK 与驱动：顺序反了，在 cmake 就过不去</h2>
+
+  <p>
+    Livox 这层有两样东西，名字很像，作用完全不同：<code>Livox-SDK2</code> 是底层通信库，
+    <code>livox_ros_driver2</code> 是 ROS 2 驱动节点，后者编译时要链接前者。
+    顺序反了不会「编到一半失败」，而是<strong>连 cmake 配置都过不去</strong>——这个报错足够明确。
+  </p>
+
+<pre><span class="dim"># 1. 底层 SDK，装到 /usr/local</span>
+cd ~/code/Livox-SDK2 &amp;&amp; mkdir -p build &amp;&amp; cd build
+cmake .. &amp;&amp; make -j$(nproc) &amp;&amp; sudo make install
+
+<span class="dim"># 2. ROS 2 驱动（官方脚本已经处理好 Humble 的兼容）</span>
+cd ~/livox_ws/src/livox_ros_driver2
+source /opt/ros/humble/setup.bash
+./build.sh humble</pre>
+
+  <p>
+    真正的坑在<strong>装完之后运行时</strong>，而且它是一个特别容易被误判成「没装好」的错误：
+  </p>
+
+<pre>error while loading shared libraries: liblivox_lidar_sdk_shared.so
+
+<span class="dim"># 库其实在，只是动态链接器不去 /usr/local/lib 找</span>
+$ ls /usr/local/lib | grep livox
+$ echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib' &gt;&gt; ~/.bashrc
+$ source ~/.bashrc</pre>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>「装上了」和「能加载」是两件事。</strong>
+      <code>sudo make install</code> 只负责把 <code>.so</code> 放进 <code>/usr/local/lib</code>，
+      这个目录默认不在运行时搜索路径里。编得过、装得上、跑起来说找不到——
+      这一课在装配线上出现过不止一次，而且每次的表现都一样。
+    </div>
+  </div>
+
+  <p>
+    驱动这边建议加一个参数重编一次：<code>colcon build --symlink-install</code>。
+    它让 <code>install/</code> 里的文件变成源码目录的软链接，<strong>改配置立刻生效</strong>。
+    下一节会解释为什么这一步是必须的。
+  </p>
+
+  <h2 id="config">四、json 里只有一格真的会错，错了还不报错</h2>
+
+  <p>
+    <code>MID360s_config.json</code> 是整条链路里唯一要手写的地方。
+    字段不少，但真正会出错的其实只有 <code>host_ip</code> 一格：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th style="width:26%">字段</th><th style="width:34%">填什么</th><th style="width:40%">填错的后果</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>host_ip</code></td>
+          <td><strong>雷达能看到的那张网卡</strong>的 IP，如 <code>192.168.1.150</code></td>
+          <td>驱动绑错网卡：话题在、<code>hz</code> 为 0，<strong>完全不报错</strong></td>
+        </tr>
+        <tr>
+          <td><code>lidar_configs[].ip</code></td>
+          <td>雷达自己的 IP，<code>192.168.1.100</code></td>
+          <td>彻底连不上，等于没插网线</td>
+        </tr>
+        <tr>
+          <td><code>pcl_data_type</code></td>
+          <td><code>1</code>（常用）</td>
+          <td>点云字段布局不对，下游读出来是乱数</td>
+        </tr>
+        <tr>
+          <td><code>pattern_mode</code></td>
+          <td><code>0</code>，非重复扫描</td>
+          <td>扫描图案变了，建图效果和预期不符</td>
+        </tr>
+        <tr>
+          <td><code>extrinsic_parameter</code></td>
+          <td>验证阶段全填 0</td>
+          <td>点云整体歪掉，且很难看出是谁的错</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    <code>host_ip</code> 为什么最隐蔽：它<strong>不产生任何错误</strong>。
+    驱动正常启动、日志正常打印、<code>ros2 topic list</code> 里
+    <code>/livox/lidar</code> 老老实实躺着——看起来一切正常。
+    只有 <code>ros2 topic hz</code> 是空的。因为驱动在「我以为的那张网卡」上等数据，
+    而数据从另一张网卡进来了。
+  </p>
+
+  <figure>
+    <img src="../assets/img/rk3588-nmcli-topics.jpg" alt="RK3588 终端截图：连续几条 nmcli 命令把 eth0 设为 192.168.1.150 并激活，下面 ros2 topic list 列出 /clicked_point、/initialpose、/livox/lidar、/move_base_simple/goal、/parameter_events、/rosout、/tf、/tf_static">
+    <figcaption>
+      这一屏值钱的地方在于它<strong>同时给出了两个层次的证据</strong>：
+      上半截是 <code>nmcli</code> 把 <code>eth0</code> 配成 <code>192.168.1.150</code> 并激活，
+      下半截是 <code>ros2 topic list</code> 里出现了 <code>/livox/lidar</code>。
+      话题出现，说明<strong>驱动收到了 UDP 并且成功转成了 ROS 话题</strong>——
+      但它不说明数据是连续的，那得看 <code>hz</code>
+    </figcaption>
+  </figure>
+
+  <div class="callout danger">
+    <div class="callout-icon">×</div>
+    <div class="callout-body">
+      <strong>改了 json 没反应，先确认驱动读的是哪一份文件。</strong>
+      源码目录 <code>src/livox_ros_driver2/config/</code> 和
+      <code>install/livox_ros_driver2/share/.../config/</code> 是<strong>两份</strong>，
+      运行时加载的是 <code>install</code> 那一份。普通 <code>colcon build</code> 之后它只是一份拷贝，
+      <strong>改源码不重编，等于没改</strong>。<br>
+      确认办法：<code>grep -n "user_config_path"</code> 查 launch 里指向的路径；
+      或者干脆用 <code>--symlink-install</code> 重编一次，从此只有一份。
+    </div>
+  </div>
+
+  <h2 id="launch">五、launch 选错，话题名一样但里面装的东西不一样</h2>
+
+  <p>
+    驱动目录下的 launch 文件看着一堆，其实只分两类，
+    区别不在「开不开 RViz」，而在<strong>发出来的消息类型</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th style="width:38%">launch</th><th style="width:30%"><code>/livox/lidar</code> 的类型</th><th style="width:32%">拿来干什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>rviz_MID360_launch.py</code></td>
+          <td><code>sensor_msgs/PointCloud2</code></td>
+          <td>RViz 直接显示，先确认硬件通了</td>
+        </tr>
+        <tr>
+          <td><code>msg_MID360_launch.py</code></td>
+          <td>Livox 自定义 <code>CustomMsg</code></td>
+          <td>SLAM 那一路要的，RViz 默认显示不了</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    同一个话题名，两种格式。<strong>名字是给人看的，类型才是契约</strong>。
+    所以「先跑 <code>rviz_*</code> 看点云」这一步验的是<strong>链路</strong>，
+    不是<strong>算法要的接口</strong>——这两件事经常被混成一件。
+  </p>
+
+  <h2 id="rviz">六、点云亮起来：一个坐标系和三个显示参数</h2>
+
+  <p>
+    启动之后 RViz 里一片空白，是最常见的一步。多数时候不是没数据，是<strong>坐标系对不上</strong>：
+    RViz 的 <code>Fixed Frame</code> 默认是 <code>map</code>，
+    而这时候系统里根本没有 <code>map</code>，也没有任何 TF——
+    雷达的 <code>livox_frame</code> 是一座孤岛。
+  </p>
+
+  <p>
+    把 <code>Fixed Frame</code> 改成 <code>livox_frame</code>，点云立刻出来：
+  </p>
+
+  <figure>
+    <img src="../assets/img/rviz-livox-pointcloud.jpg" alt="RViz2 界面截图：左侧 Fixed Frame 设为 livox_frame，PointCloud2 话题 /livox/lidar，Style 为 Flat Squares、Size 0.01、Alpha 0.1、Decay Time 0.2、Color Transformer 为 Intensity；中间是用强度着色的点云">
+    <figcaption>
+      左侧那一栏就是这一屏真正的成果：
+      <code>Fixed Frame: livox_frame</code>、<code>Decay Time 0.2</code>、
+      <code>Alpha 0.1</code>、<code>Color Transformer: Intensity</code>。
+      雷达当时还架在桌上没上机，所以能看出的只是房间一角——
+      <strong>但「能看到墙角」这件事本身，已经证明整条链路通了</strong>
+    </figcaption>
+  </figure>
+
+  <p>再录一段动态的，看它到底在出什么：</p>
+
+  <figure>
+    <video controls preload="metadata" playsinline poster="../assets/img/rviz-pointcloud-live-poster.jpg">
+      <source src="../assets/video/rviz-pointcloud-live.mp4" type="video/mp4">
+      你的浏览器不支持 video 标签，可以直接
+      <a href="../assets/video/rviz-pointcloud-live.mp4">下载这段视频</a>。
+    </video>
+    <figcaption>
+      对着显示器录的。帧率跑到 <strong>48</strong> 的时候，点云已经把墙角、地面和前面的东西
+      分出了层次。这一版的 <code>Alpha</code> 调到了 <code>1</code>——
+      和上面那张截图（<code>0.1</code>）不一样，是不同时刻试的参数，
+      <strong>这几个值是看着效果调的，没有唯一正确答案</strong>
+    </figcaption>
+  </figure>
+
+  <p>三个参数为什么这么给，值得单独记一下：</p>
+
+  <ul>
+    <li>
+      <strong>Decay = 0.2 秒，而不是 0。</strong>
+      一帧只有几万个点，单帧看是稀的；保留 0.2 秒就是十几帧叠在一起，形状才连得起来。
+      但它<strong>也是假的清晰</strong>：物体一动就有拖影。
+      <strong>它让画面好看，也让判断变松</strong>——这是同一个参数的两面。
+    </li>
+    <li>
+      <strong>Alpha 在 0.1 到 1 之间试。</strong>
+      近处点云极度密集，不透明就是一片惨白，压下去才有层次；
+      但如果只是想确认「到底有没有点」，调到 1 反而最直观。
+    </li>
+    <li>
+      <strong>按 Intensity 上色，不按高度。</strong>
+      强度是回波反射率：白墙弱、金属和反光物强。按高度只能看出「哪里高」，
+      按强度能直接看出<strong>材质</strong>——排障时更容易发现「这块区域怎么一点返回都没有」。
+    </li>
+  </ul>
+
+  <h2 id="table">七、一张对照表：不通过的时候，先看这一行</h2>
+
+  <p>
+    复现时最有用的不是「正确流程」，是<strong>错误的形状</strong>。
+    下面这五种，是从「完全没反应」到「有画面但不对」的全部谱系：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th style="width:32%">现象</th><th style="width:36%">最可能的原因</th><th style="width:32%">第一件事做什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>话题在，<code>hz</code> 为 0 或空</td>
+          <td><code>host_ip</code> 绑到了另一张网卡</td>
+          <td>对照驱动日志里的绑定地址与 <code>ip addr</code></td>
+        </tr>
+        <tr>
+          <td>启动就报 <code>liblivox_lidar_sdk_shared.so</code></td>
+          <td><code>/usr/local/lib</code> 不在运行时搜索路径</td>
+          <td>补 <code>LD_LIBRARY_PATH</code>，别急着重装</td>
+        </tr>
+        <tr>
+          <td>改了 json，行为一点没变</td>
+          <td>运行的是 <code>install/</code> 里的旧拷贝</td>
+          <td><code>--symlink-install</code> 重编</td>
+        </tr>
+        <tr>
+          <td><code>hz</code> 正常，但 RViz 里空的</td>
+          <td><code>Fixed Frame</code> 不是 <code>livox_frame</code></td>
+          <td>改坐标系；或加一条静态 TF</td>
+        </tr>
+        <tr>
+          <td>有点云但很卡</td>
+          <td>发布频率过高</td>
+          <td>launch 里把 <code>publish_freq</code> 降到 5.0</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="diff">八、第二次走，和第一次差在哪</h2>
+
+  <p>
+    流程本身没有变。变的是<strong>每一步的「过关标准」</strong>：
+    第一次靠「好像可以了」，第二次靠「这一条判据过了」。
+  </p>
+
+  <p>
+    具体说，三个地方从「经验」变成了「可检查」：
+  </p>
+
+  <ol>
+    <li>
+      <strong>网络：从「ping 通了」变成「ping 通 且 路由出口是同张网卡」。</strong>
+      前者是必要条件，后者才是充分条件。
+    </li>
+    <li>
+      <strong>装完：从「装完了」变成「链接器能找到」。</strong>
+      一条 <code>ls /usr/local/lib | grep livox</code>，比回忆「当时是不是装了」可靠得多。
+    </li>
+    <li>
+      <strong>启动：从「话题出现了」变成「hz 有值」。</strong>
+      话题出现只说明驱动活着，<code>hz</code> 有值才说明数据在流。
+    </li>
+  </ol>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>能够复现的流程，才算真的跑通过一次。</strong>
+      第一次成功里通常混着大量偶然：这块板正好、这张网卡正好、这次重编正好把配置刷进去了。
+      把这些偶然逐条换成判据，第二次才不用再花两周。
+      这篇的真正产物不是「点云又亮了」，是<strong>上面那张对照表</strong>。
+    </div>
+  </div>
+
+  <h2 id="next">九、下一步：这条链路只是「看得见」，还不是「用得上」</h2>
+
+  <p>
+    现在这一步证明的是：雷达能出数据、板子能收、RViz 能画。
+    但要让下游算法真的用起来，还差三件事——它们都不在这一篇里：
+  </p>
+
+  <ul>
+    <li>
+      <strong>换 <code>msg_*</code> launch。</strong>
+      SLAM 那一路要的是 Livox 自定义消息，不是 <code>PointCloud2</code>。
+      同一个话题名换一种格式，下游直接报类型不匹配。
+    </li>
+    <li>
+      <strong>补 IMU 话题。</strong>
+      这次只确认了 <code>/livox/lidar</code>。
+      紧耦合的里程计要成对的点云 + IMU，少一路就起不来。
+    </li>
+    <li>
+      <strong>把外参只补一次。</strong>
+      驱动 json、ROS TF、算法配置三处都能写「雷达装在哪」，
+      同一个角度补两遍，点云会歪一倍——而且不会报错。
+    </li>
+  </ul>
+
+  <p>
+    这三件事做完，雷达才从「屏幕上一片点」变成「某个算法能吃的输入」。
+    下一篇要做的就是把这个输入喂进去，让它自己算出一条轨迹。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="newdrone-01-first-hover.html">← 上一篇：它先得自己站得住</a>
+    <a class="btn btn-primary" href="intern-drone-week01.html">同一条链路的第一次 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 雷电鸟实习手记</span>
+    <span>最近更新：2026-12-09</span>
+  </div>
+</footer>
+
+</body>
+</html>
