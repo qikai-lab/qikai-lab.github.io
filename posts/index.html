@@ -47,7 +47,7 @@
 
     <div class="section-head">
       <h2>新飞机：6S 四旋翼平台</h2>
-      <span>3 篇 · 2026-11-25 → 2026-12-08</span>
+      <span>4 篇 · 2026-11-25 → 2026-12-02</span>
     </div>
 
     <p style="margin:-6px 0 0;font-size:14px;line-height:1.75;color:var(--text-soft);max-width:760px">
@@ -58,7 +58,7 @@
 
     <div class="section-head" style="margin-top:26px">
       <h3 style="font-size:15px;font-weight:650;margin:0;color:var(--text-soft)">按顺序读</h3>
-      <span>装机 → 首飞 → 雷达 → 建图</span>
+      <span>装机 → 首飞 → 雷达 → 建图 → 接飞控</span>
     </div>
 
     <div class="log-list">
@@ -86,6 +86,15 @@
         <span>
           <span class="log-title">散点收成地图：FAST-LIO2 的六道关，和三个不报错的地方</span>
           <span class="log-desc">真正难的不是编译，是把"哪一层坏了"定下来：<code>CustomMsg</code> 与 <code>PointCloud2</code> 在 RViz 里看起来一模一样、<code>map_file_path</code> 十二格缩进让它变成别人的子项、<code>writeBinary</code> 写盘失败也返回成功。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="newdrone-04-px4-external-vision.html">
+        <span class="log-when">04</span>
+        <span>
+          <span class="log-title">22 度：教程没写雷达是斜着装的</span>
+          <span class="log-desc">四段链路与六个 EKF2 参数之外，还有教程完全没覆盖的一件事：雷达前倾 22° 装，地图就整体歪 22°。后处理、改源码、填外参三条路的取舍，以及我在这件事上判断错的两次。</span>
         </span>
         <span class="log-go">阅读 →</span>
       </a>

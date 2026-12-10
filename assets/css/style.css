@@ -681,6 +681,10 @@ figcaption {
   color: #fff;
 }
 
+/* 文章正文里 .prose a 的颜色优先级高于 .btn-primary，会把白字压成深绿导致看不清 */
+.prose .btn-primary,
+.prose .btn-primary:hover { color: #fff; }
+
 /* -------------------------------------------------------------------- 页脚 */
 
 .site-footer {

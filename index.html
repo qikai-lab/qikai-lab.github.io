@@ -238,9 +238,24 @@
 
     <div class="post-list">
 
+      <a class="post-card" href="posts/newdrone-04-px4-external-vision.html">
+        <div class="post-card-top">
+          <span class="post-date">2026-12-02</span>
+          <span class="tag done">EKF2 已融</span>
+          <span class="tag">MAVROS</span>
+          <span class="tag">外参</span>
+        </div>
+        <h3>22 度：教程没写雷达是斜着装的</h3>
+        <p>
+          雷达前倾 22° 装，<code>camera_init</code> 就固连在低头 22° 的首帧姿态上，地图整体是歪的。
+          三条路都试过：后处理只修存图、改源码能拉平但要动算法、最后只填了一个 <code>extrinsic_R</code>。
+          <strong>我在这件事上判断错了两次</strong>，都写在文里。
+        </p>
+      </a>
+
       <a class="post-card" href="posts/newdrone-03-fastlio-mapping.html">
         <div class="post-card-top">
-          <span class="post-date">2026-12-08</span>
+          <span class="post-date">2026-11-28</span>
           <span class="tag done">地图已出</span>
           <span class="tag">FAST-LIO2</span>
           <span class="tag">RK3588</span>
@@ -255,7 +270,7 @@
 
       <a class="post-card" href="posts/newdrone-02-lidar-pointcloud.html">
         <div class="post-card-top">
-          <span class="post-date">2026-12-06</span>
+          <span class="post-date">2026-11-26</span>
           <span class="tag done">点云已出</span>
           <span class="tag">Mid-360S</span>
           <span class="tag">复现</span>

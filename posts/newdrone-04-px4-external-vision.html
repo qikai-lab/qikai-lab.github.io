@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22 度：教程没写雷达是斜着装的 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-04-px4-external-vision.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-04-px4-external-vision.html">
+<meta name="description" content="把 FAST-LIO2 的 /Odometry 接进 PX4 EKF2 的四段链路、六个参数，以及教程完全没覆盖的那件事：雷达前倾 22 度装，地图就歪 22 度。三条路的取舍，和我两次判断错误的记录。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>22 度</h1>
+    <div class="post-meta">
+      <span>2026-12-02</span>
+      <span class="dot">·</span>
+      <span class="tag done">EKF2 已融</span>
+      <span class="tag">MAVROS</span>
+      <span class="tag">PX4</span>
+      <span class="tag">外参</span>
+      <span class="tag">坐标变换</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    上一篇结束时，地图在 RViz 里，飞控并不知道它在哪。
+    这一篇是把 <code>/Odometry</code> 接进 PX4 的 EKF2，让飞机在没有 GPS 的厂房里也有位置估计。
+  </p>
+
+  <p>
+    链路本身不难，教程写得也清楚。真正卡住我的是<strong>教程里没有的一个前提</strong>：
+    作者那台飞机的雷达是<strong>平着装</strong>的，我这台是<strong>前倾着装的</strong>。
+    这一个差别，让建出来的地图整体歪了 22 度，也让我在这件事上判断错了两次。
+  </p>
+
+  <h2 id="chain">一、链路长什么样</h2>
+
+  <p>
+    四段，每一段都有自己的一句话能判断“活着没有”：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>段</th><th>进程</th><th>关键话题</th><th>它挂了会怎样</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">① 感知</td>
+          <td>livox 驱动</td>
+          <td><code>/livox/lidar</code>（10 Hz）<br><code>/livox/imu</code>（200 Hz）</td>
+          <td>后面全断，但 RViz 可能还有旧帧，看不出</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">② 定位</td>
+          <td><code>fast_lio</code></td>
+          <td><code>/Odometry</code>（10 Hz）</td>
+          <td>飞控拿不到位置，Position 模式进不去</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">③ 桥接</td>
+          <td>桥接节点</td>
+          <td><code>/mavros/vision_pose/pose_cov</code></td>
+          <td>PX4 那边没有任何反应，而且<strong>完全不报错</strong></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">④ 飞控</td>
+          <td>MAVROS + PX4 EKF2</td>
+          <td><code>/mavros/state</code>、<code>/mavros/local_position/odom</code></td>
+          <td>连接断了，或 EKF 不肯融</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第③段最值得注意：<strong>桥接节点活着、MAVROS 活着、飞控也活着，但话题名对不上</strong>，
+    结果就是三条链路各自正常、合起来不通，而且没有一处会报错。
+  </p>
+
+  <h2 id="namespace">二、教程的 <code>/uav1</code>，我们的 <code>/mavros</code></h2>
+
+  <p>
+    教程里所有命令都带 <code>/uav1</code> 前缀，因为我们这边是单机、用的是 MAVROS 的默认命名空间，
+    所以全部落到 <code>/mavros</code> 下面。这不是“照抄忘了改”，而是 <code>namespace</code> 这个入参决定的：
+  </p>
+
+  <pre>ros2 launch mavros px4.launch \
+  fcu_url:="udp://:14550@10.41.10.2:14550" \
+  tgt_system:=1</pre>
+
+  <p>
+    不传 <code>namespace</code>，节点就挂在 <code>/mavros</code>。桥接节点的 <code>output_topic</code>
+    必须跟着一起改，否则就是上面说的“三段都活、合起来不通”：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th></th><th>教程</th><th>本项目</th></tr>
+      </thead>
+      <tbody>
+        <tr><td style="white-space:nowrap">连接方式</td><td><code>/dev/ttyACM0:921600</code>（USB）</td><td><code>udp://:14550@10.41.10.2:14550</code>（网口）</td></tr>
+        <tr><td style="white-space:nowrap">命名空间</td><td><code>/uav1</code></td><td><code>/mavros</code></td></tr>
+        <tr><td style="white-space:nowrap">位姿输入</td><td><code>/uav1/vision_pose/pose</code></td><td><code>/mavros/vision_pose/pose_cov</code></td></tr>
+        <tr><td style="white-space:nowrap">状态</td><td><code>/uav1/state</code></td><td><code>/mavros/state</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    用网口还有个额外的好处：<strong>能顺手确认“板子连不上飞控”和“飞控死机”是两件事</strong>。
+    板子侧 <code>ping</code> 不通、<code>tcpdump</code> 没包，只能证明这一侧不通；
+    而 QGC 那头的电池读数还在跳，就说明飞控本身活得好好的。
+  </p>
+
+  <h2 id="hz">三、教程说 30 Hz，我只跑到 10 Hz</h2>
+
+  <p>
+    教程原话是「频率至少 30 Hz，太低时 EKF2 可能不会融合」。
+    但 FAST-LIO2 是按雷达帧率出位的，<strong>雷达 10 Hz，<code>/Odometry</code> 就是 10 Hz</strong>，
+    这是它的物理上限，不是配置问题。
+  </p>
+
+  <p>
+    所以桥接节点设了 <code>publish_rate:=30.0</code>：它把最新的一帧位姿<strong>重复发三遍</strong>。
+    形式上满足了 30 Hz，实际上信息的更新率还是 10 Hz。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>这件事有两个后果，一好一坏。</strong>
+      好的是：EKF2 确实肯融了，融合标志 <code>cs_ev_pos=0.977</code>、<code>cs_ev_yaw=1.0</code>、
+      <code>cs_ev_hgt=1.0</code>，新息 std 0.06 m、<code>reset_counter</code> 全程 0——说明它接受这套数据。
+      坏的是：<strong>位姿最多可能滞后 100 ms</strong>（一帧 10 Hz），
+      重复发不会让信息变新，只会让 EKF 拿到同一个值的副本。
+    </div>
+  </div>
+
+  <p>
+    这条也是后面调 <code>EKF2_EV_DELAY</code> 的原因。这台机器上它一开始被设成 <code>300 ms</code>——
+    在链路本身已经接近实时的情况下，等于人为又加了 300 ms 的滞后。
+    后来降到 <code>50 ms</code>，实飞手感才正常。
+  </p>
+
+  <p>
+    所以那句「至少 30 Hz」该怎么理解：<strong>它是必要条件，不是充分条件，也不是质量的判据</strong>。
+    真正的判据是 EKF 的融合健康度——新息有没有被大量拒绝、<code>reset_counter</code> 有没有跳、
+    以及 <code>/mavros/local_position/odom</code> 是否稳定。频率只决定“能不能进门”，不决定“进门之后准不准”。
+  </p>
+
+  <h2 id="params">四、动过的六个参数</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>参数</th><th>设成</th><th>为什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_EV_CTRL</code></td>
+          <td>水平位置 + 垂直位置</td>
+          <td>先只融位置。<strong>Yaw 后开</strong>——这一版桥接只发 <code>PoseStamped</code>，没有速度</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_HGT_REF</code></td>
+          <td><code>Vision</code></td>
+          <td>室内高度主要靠激光定位。气压计 8 分钟能漂 1.43 m，且 EKF 实际没用（<code>cs_baro_hgt=0</code>）</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_EV_DELAY</code></td>
+          <td><code>300</code> → <code>50</code> ms</td>
+          <td>300 ms 是人为加的滞后，链路本身已接近实时</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_EV_POS_X</code></td>
+          <td><code>0.05</code></td>
+          <td>定位原点与机体重心差 5 cm。按 PX4 的 FRD 填，X 向前为正</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_EV_POS_Z</code></td>
+          <td><code>-0.05</code></td>
+          <td>雷达比重心高 5 cm。<strong>Z 向下为正</strong>，所以是负值</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>EKF2_GPS_CTRL</code></td>
+          <td>关闭 GPS 融合</td>
+          <td>室内没有 GPS。但不要顺手把 arming check 全关掉</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这六个参数里，<strong>只有两个的符号是容易填反的</strong>：<code>EV_POS_Y</code> 和 <code>EV_POS_Z</code>。
+    PX4 用 FRD（前右下），ROS 用 FLU（前左上），<code>Y</code> 和 <code>Z</code> 都要取反。
+    填反了不会报错，只会在机动时冒出一个恒定的位置偏差——
+    这一条是后来在日志里算出来的：<code>EV_POS_X/Z = ±0.05</code> 对应 x 与 z 的差值稳定在 5 cm。
+  </p>
+
+  <h2 id="tilt">五、22 度：教程没覆盖的那件事</h2>
+
+  <p>
+    雷达不是平着装的。为了朝下扫到更多地面，它被固定在一个<strong>前倾的支架</strong>上。
+    这个角度后来量出来是 22 度左右。
+  </p>
+
+  <h3>第一次判断错：我以为地图是平的</h3>
+
+  <p>
+    第一版地图出来后，我写了个脚本拟合地面：取整张点云里 <code>z</code> 最低的那些点，做平面拟合，
+    得出倾角 <strong>2.35 度</strong>。结论是“已经水平了，什么都不用改”。
+  </p>
+
+  <p>
+    这个结论是错的，错在取样。<strong>“最低的 z 点”不等于“地面”</strong>——
+    它取到的是低矮的墙角、地面上的设备、以及扫到外沿的点。
+    换成标准做法（按 X-Y 网格切分，每个格子里取最低点，再拟合）之后，同样一张图测出：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>网格</th><th>地面点数</th><th>倾角</th></tr>
+      </thead>
+      <tbody>
+        <tr><td style="white-space:nowrap">1 m</td><td>1221</td><td><strong>22.41°</strong></td></tr>
+        <tr><td style="white-space:nowrap">2 m</td><td>444</td><td>23.12°</td></tr>
+        <tr><td style="white-space:nowrap">3 m</td><td>248</td><td>21.50°</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    三种网格口径都在 22 度上下，和雷达的物理倾角对得上。
+    教训很直接：<strong>测平面之前先想清楚“哪些点属于这个平面”</strong>，
+    取极值是最省事也最不可靠的一种。
+  </p>
+
+  <p>
+    为什么 FAST-LIO2 没有自动把它拉平：它初始化时确实估计了重力方向，但世界系没有被重置到重力对齐，
+    于是 <code>camera_init</code> 固连在<strong>首帧 IMU 的姿态</strong>上——雷达低头 22 度，整个世界就低头 22 度。
+    这是正常行为，不是 bug。
+  </p>
+
+  <h3>第二次判断错：我说填 22 度会毁掉定位</h3>
+
+  <p>
+    面对这 22 度，有三条路：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>方案</th><th>做法</th><th>代价</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">A 后处理转正</td>
+          <td>存完 pcd 后按地面法向旋转一下</td>
+          <td>只修“存下来的图”，<strong>实时喂给飞控的位姿还是歪的</strong></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">B 改源码</td>
+          <td>初始化时把世界系对齐到重力，重新编译</td>
+          <td>动算法源码，风险高；而且实时算，飞机上不好回退</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">C 填外参</td>
+          <td>把 <code>extrinsic_R</code> 填成 Ry(22°)</td>
+          <td>不动源码，只改一个 yaml</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    我先做的其实是 B。改的是初始化那几行：把机体坐标系下的重力方向转到世界系的 -Z，
+    并且<strong>同时</strong>修改重力状态——只改旋转会产生一个虚假加速度，导致持续漂移。
+    补丁编译通过后实测：地面倾角从 22.4 度降到拟合 3~5 度，侧视图上墙也竖起来了。
+  </p>
+
+  <p>
+    但这时候我说过一句话，后来被实测推翻了。我的判断是：
+  </p>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>我当时的结论（错的）：</strong>「<code>/livox/imu</code> 是雷达内置 IMU，与雷达刚性一体。
+      雷达倾斜时 IMU 一起倾斜，两者相对姿态不变，所以 <code>extrinsic_R</code> 本应接近单位阵。
+      <strong>这时把 22 度填进外参，等于谎报雷达相对 IMU 的姿态，会毁掉定位。</strong>」
+    </div>
+  </div>
+
+  <p>
+    这段推理在“外参 = 雷达相对 IMU 的静态安装关系”这个定义下是成立的。
+    但实测把它推翻了：填 22 度之后，<code>/Odometry</code> 稳定 10.1 Hz、
+    静止 15 秒漂移只有 <strong>3.3 mm</strong>、地图倾角降到拟合 1.5~2.9 度——
+    定位没有崩，<strong>反而和改源码的效果相当</strong>。
+  </p>
+
+  <p>
+    我后来能给出的解释是：<strong>外参在初始化阶段参与了世界系的构建</strong>，
+    它不只是事后把点云转一下；填对角度，相当于在起点就把世界系摆平了。
+    这和教科书里“外参就是两个传感器之间的相对位姿”的理解并不完全一样，
+    至少在这个实现里，它的作用范围比定义更宽。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-px4-ext-compare.jpg" alt="点云侧视对比三图：左图标注补丁前原始 22 度歪、1012064 点，地面是一条明显上扬的斜线；中图标注 B 阶段重力对齐补丁、216059 点，地面水平、墙体竖直；右图标注 22 度外参方案当前、114465 点，地面同样水平">
+    <figcaption>
+      三种状态摆在一起看。左：什么都不改，地面是一条斜线；中：改源码把世界系对齐重力；右：只填一个 22 度的外参。
+      <strong>中图和右图肉眼几乎分不开</strong>——这就是最后选 C 的理由：效果一样，但不用动一行代码
+    </figcaption>
+  </figure>
+
+  <p>
+    顺带说清一件事：这三张图的点数差别很大（101 万 / 21.6 万 / 11.4 万），
+    所以<strong>密度不一样，不是算法变了</strong>，只是每次跑的时长和路线不同。
+    比较倾角要看形状，不要看点密度。
+  </p>
+
+  <h3>最后定的不是 22 度，是 23 度</h3>
+
+  <p>
+    选 C 之后又往前走了一步：实飞时发现<strong>前飞到位偏低、后飞到位偏高</strong>，
+    这是重力补偿方向偏斜的典型症状。于是把角度从 22 度往上试：
+    23 度稳定，23.5 度和 23.2 度都“定不住”，最后<strong>回到 23 度并锁定</strong>。
+  </p>
+
+  <p>
+    反过来看，那几次来回试也说明另一件事：<strong>角度是有最优值的，不是“越接近物理倾角越好”</strong>。
+    物理倾角是 22 度左右，补偿最稳的是 23 度——中间那 1 度，是支架、安装面和 IMU 安装误差的合计。
+  </p>
+
+  <h2 id="check">六、接进去之后，验这五条</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>检查</th><th>命令</th><th>通过的样子</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">飞控连上</td>
+          <td><code>ros2 topic echo /mavros/state --field connected</code></td>
+          <td>连续打出 <code>True</code></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">位姿在发</td>
+          <td><code>ros2 topic hz /mavros/vision_pose/pose_cov</code></td>
+          <td>约 30 Hz（内容是 10 Hz 更新的）</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">EKF 融了</td>
+          <td>QGC 看 <code>cs_ev_pos</code> / <code>cs_ev_hgt</code></td>
+          <td>接近 1，且 <code>reset_counter</code> 不跳</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">本地位置有数</td>
+          <td><code>ros2 topic echo /mavros/local_position/odom --once</code></td>
+          <td>有稳定输出，不是全零</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><strong>方向对</strong></td>
+          <td>手持飞机缓慢平移，看 <code>/Odometry</code></td>
+          <td>机头方向 x 增、右侧 y 增、抬高 z <strong>减</strong>（NED）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第五条是唯一不能靠数字自动判断、必须动手的一条。方向错了，前面四条全绿也没有意义——
+    飞机会朝反方向修正，而且它会“很自信地”错。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>一个会骗人的显示 bug。</strong>
+      自己写的一键脚本里，状态检查写的是
+      <code>timeout 2 ros2 topic echo /mavros/state --field connected | head -1</code>。
+      它经常打出<strong>空白</strong>，看起来像没连上。实际原因是 <code>/mavros/state</code> 只有 2 Hz，
+      2 秒超时加上管道缓冲，第一行来不及出来。
+      换成 <code>timeout 6</code> 且不加 <code>head</code>，连续打出 <code>True</code>——
+      <strong>空白不等于断开</strong>。
+    </div>
+  </div>
+
+  <h2 id="traps">七、两个看起来像飞控坏了的坑</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>现象</th><th>看起来像</th><th>实际是</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">无法解锁，飞控不响应</td>
+          <td>固件或传感器故障</td>
+          <td>QGC 报 <code>Kill switch engaged</code>——遥控器第 10 通道（<code>RC_MAP_KILL_SW</code>）停在杀停位</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">板子 ping 不通飞控，QGC 却能看到飞机</td>
+          <td>飞控以太网口坏了</td>
+          <td>飞控侧 <code>eth0 at DOWN</code>。NuttShell 里要用 <code>ifup eth0</code>，<strong><code>ifconfig eth0 up</code> 在这里不管用</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这两条共同点是：<strong>现象指向硬件，原因在配置</strong>。
+    而且第二条有个很实用的副产品——它证明了“QGC 能连”和“板子能连”是两条独立通路，
+    一条断不代表飞控有问题。
+  </p>
+
+  <h2 id="left">八、接进去了，但它还在飘</h2>
+
+  <p>
+    链路通了、方向对了、Position 模式能进、能定点——但定得不够稳。
+    八分钟飞行的日志算下来，悬停时水平位置峰峰值约 <strong>16 cm</strong>。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-px4-flight-analysis.jpg" alt="四幅时序子图：第一幅是 8 分钟飞行的 EKF 位置 X/Y/Z 与设定点对比，设定点是三条水平虚线，实际位置有持续波动；第二幅放大悬停段 60 到 430 秒，水平位置波动幅度约正负 2 到 4 厘米；第三幅是 EKF 与 EV 输入的差值，x 均值 -0.047 m；第四幅是 EKF 对 EV 的新息，起飞和降落瞬间有两个尖峰，其余时间很小">
+    <figcaption>
+      第一幅里那三条水平虚线是<strong>设定点，完全冻结</strong>；蓝橙绿三条实线是 EKF 以为自己在哪。
+      手动杆量为零、控制环没在动，位置却一直在晃——问题不在控制器
+    </figcaption>
+  </figure>
+
+  <p>
+    拆开看，这 16 cm 来自两层，性质完全不同：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th></th><th>高频抖动</th><th>低频“定不住”</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">量级</td>
+          <td>±2~4 cm，周期几十毫秒</td>
+          <td>悬停时慢慢溜走；前飞偏低、后飞偏高</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">源头</td>
+          <td>LIO 输入本身有 <strong>3.74 cm</strong> 抖动，EKF 滤掉约 40% 后剩 2.21 cm</td>
+          <td>外参角与真实倾角的偏差 → 重力补偿方向偏斜</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">能不能靠调参解决</td>
+          <td>部分可以：EV 噪声参数、桥接里加低通</td>
+          <td>只能靠把角度定准（已经锁在 23 度）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    还有一个一直没解决的细节：<code>/vehicle_visual_odometry</code> 里的
+    <strong>速度字段两千多条全是 NaN</strong>。桥接发的是 <code>PoseStamped</code>，本来就没有速度，
+    EKF 只能靠位置差分自己算速度，等于把噪声放大了一遍。
+    要根治得改发完整 <code>ODOMETRY</code>，并且注意 <code>twist</code> 必须表达在机体系。
+  </p>
+
+  <p>
+    所以这一篇的结论只能是：<strong>定位接进飞控了，而且它在融；但它还不够稳。</strong>
+    下一步不是继续拧参数，是先把飘拆成“抖”和“溜”两件事，分别找源头。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="newdrone-03-fastlio-mapping.html">← 上一篇：散点收成地图</a>
+    <a class="btn btn-primary" href="../intern-drone-week01.html">这条链路的起点 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap-wide">
+    <span>qikai-lab · 雷电鸟实习手记</span>
+    <span>最近更新：2026-12-10</span>
+  </div>
+</footer>
+
+</body>
+</html>
