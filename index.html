@@ -238,6 +238,35 @@
 
     <div class="post-list">
 
+      <a class="post-card" href="posts/newdrone-06-twenty-packages.html">
+        <div class="post-card-top">
+          <span class="post-date">2026-12-09</span>
+          <span class="tag done">编译通过</span>
+          <span class="tag">RK3588</span>
+          <span class="tag">colcon</span>
+        </div>
+        <h3>20 个包，9 分 28 秒</h3>
+        <p>
+          clone 断了三次才绕过去，而报错全在传输层——别去查权限。
+          编完 <code>16 packages had stderr</code> 不是失败，
+          <code>ls src/planner</code> 里也没有叫 <code>ego_planner</code> 的目录：它叫 <code>plan_manage</code>，包名写在 <code>package.xml</code> 里。
+        </p>
+      </a>
+
+      <a class="post-card" href="posts/newdrone-05-sixteen-centimeters.html">
+        <div class="post-card-top">
+          <span class="post-date">2026-12-04</span>
+          <span class="tag done">已定位</span>
+          <span class="tag">ULog</span>
+          <span class="tag">EKF2</span>
+        </div>
+        <h3>16 厘米：把它拆成两种飘</h3>
+        <p>
+          设定点峰峰值为零、杆量为零，飞机却在 16 厘米里晃。先证明不是控制参数，
+          再把 LIO 的 3.74 cm 和“外参差 0.2°”分成两件事——<strong>混在一起调，永远调不出结果。</strong>
+        </p>
+      </a>
+
       <a class="post-card" href="posts/newdrone-04-px4-external-vision.html">
         <div class="post-card-top">
           <span class="post-date">2026-12-02</span>
@@ -474,7 +503,7 @@
 <footer class="site-footer">
   <div class="wrap-wide">
     <span>qikai-lab · 嵌入式与物联网</span>
-    <span>最近更新：2026-11-25</span>
+    <span>最近更新：2026-12-10</span>
   </div>
 </footer>
 

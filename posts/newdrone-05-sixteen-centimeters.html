@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16 厘米：把它拆成两种飘 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-05-sixteen-centimeters.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-05-sixteen-centimeters.html">
+<meta name="description" content="定点悬停，设定点峰峰值为零、杆量为零，位置却在 16 厘米里晃。用两刀把它切开：高频抖动来自 LIO 输入，低频定不住来自外参角。以及我在这里走错的两条路。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>16 厘米</h1>
+    <div class="post-meta">
+      <span>2026-12-04</span>
+      <span class="dot">·</span>
+      <span class="tag">ULog</span>
+      <span class="tag">EKF2</span>
+      <span class="tag">FAST-LIO2</span>
+      <span class="tag">定位</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    上一篇把定位接进了飞控，飞机能自己在厂房里报出“我在哪”。但接进去之后有一句更难听的话要回答：
+    <strong>它报的那个“在哪”，准不准。</strong>
+  </p>
+
+  <p>
+    我拿到的是一个 8 分 13 秒的定点悬停日志。悬停段算下来，
+    水平位置的总漂移是 <strong>16 厘米</strong>。这个数字不算灾难，但已经踩在“可接受”的上限上，
+    而且它背后藏着两件完全不同的事——把它们分开之后，我才知道该动哪个参数。
+  </p>
+
+  <h2 id="numbers">一、先把这个 16 厘米拆开看</h2>
+
+  <p>
+    16 厘米是个总量，单独看它没有任何指导意义。同一个数字可能是“飞机在慢慢溜走”，
+    也可能是“飞机在原地高频小抖”，而这两种病的药完全相反：前者要改外参，后者要改滤波。
+    所以第一步不是猜原因，是<strong>看它的形态</strong>。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>指标</th><th>实测</th><th>参考</th><th>它说明什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">水平总漂移</td>
+          <td>16 cm（230 s 悬停段）</td>
+          <td>优秀 &lt;5 cm</td>
+          <td>踩在上限，能用但不体面</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">高频抖动 std（X / Y）</td>
+          <td>2.2 cm / 1.9 cm</td>
+          <td>&lt;2 cm 为佳</td>
+          <td>略偏大，<strong>这一项才是主症状</strong></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">30 s 窗口漂移率</td>
+          <td>0.03 cm/s</td>
+          <td>&lt;1 cm/s</td>
+          <td><strong>很好</strong>——它不是“慢慢溜走”</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">姿态 pitch</td>
+          <td>−1.67°（持续前倾）</td>
+          <td>接近 0°</td>
+          <td>飞机在<strong>斜着悬停</strong>，不正常的</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    这四行放在一起就有意思了：<strong>漂移率很小，抖动却偏大，同时还带着 1.67 度的固定前倾</strong>。
+    也就是说，16 厘米不是“飞走了 16 厘米”，是“在原地以十几厘米的幅度来回晃，同时整体慢慢偏了十几厘米”。
+    这两件事必须分开算。
+  </p>
+
+  <h2 id="first-cut">二、第一刀：把设定点冻住，看是谁在动</h2>
+
+  <p>
+    判断“飘”的第一步永远是同一个问题：<strong>是目标在动，还是飞机在动。</strong>
+    如果是飞手在打杆，那根本没有“飘”这回事。
+  </p>
+
+  <p>
+    这个日志里的答案很干净：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>信号</th><th>实测</th><th>结论</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">设定点 x / y</td>
+          <td>峰峰值 <strong>0.0000 m</strong></td>
+          <td>完全冻结，目标一动不动</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">实际 x / y</td>
+          <td>峰峰值 15.6 cm / 11.8 cm</td>
+          <td>飞机在冻结的目标周围晃</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">遥控器杆量</td>
+          <td>roll 0.004 / pitch −0.0035 / yaw −0.01</td>
+          <td>全是零点噪声，人没碰杆</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    目标锁死、人没打杆、飞机在动。那动的只能是一个东西：<strong>控制器正在追一个它自己也不稳的反馈值</strong>。
+    这就是“飘”的全部定义——飞机没去别的地方，是飞控对“自己在哪”的判断在抖，然后它很认真地按这个错误判断去修正。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>为什么这一步必须先做。</strong>
+      如果设定点在动，后面所有分析都是白费——你在给一个正常工作的位置环找病。
+      设定点峰峰值是不是 0，是一道开关：<strong>不为 0 就别往下看了，先看是谁在发设定点。</strong>
+    </div>
+  </div>
+
+  <h2 id="second-cut">三、第二刀：看 EKF 有没有在正常工作</h2>
+
+  <p>
+    下一个嫌疑人自然是 EKF——毕竟位置是它算出来的。而判断 EKF 好坏不用猜，它自己会把健康状况写在日志里：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>指标</th><th>实测</th><th>意味着</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">EV 位置融合率</td>
+          <td><strong>100%</strong>（拒绝率 0）</td>
+          <td>每一帧视觉位姿都被吃了，没被门限挡掉</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">test_ratio 最大</td>
+          <td>0.006（门限 1）</td>
+          <td>远未触发，说明 EV 和预测没有对不上</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">EV 新息 std</td>
+          <td>2.8 cm（均值 0.35 cm）</td>
+          <td>“预测”和“观测”差得很小，时序没问题</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">reset_counter</td>
+          <td>全程 0</td>
+          <td>没有发生重定位</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    EKF 没有任何一处报警。它不是那个坏掉的东西——<strong>它是个忠实的搬运工：视觉里程计报什么，它就信什么</strong>。
+    这句话可以被数据直接证实：把 EV 输入和 EKF 输出放在同一张图上看，两条曲线几乎重合。
+  </p>
+
+  <figure>
+    <img src="../assets/img/newdrone-sixteen-cm-analysis.jpg" alt="三幅子图：EV 输入与 EKF 输出几乎重合、实际位置围绕冻结的设定点摆动、EKF 新息持续在零附近">
+    <figcaption>
+      ①上：EV 输入（实线）与 EKF 输出（虚线）几乎重合，说明 location 在忠实跟随视觉里程计。
+      ②中：实际位置（实线）在动，设定点（虚线）是一条直线——目标没动，飞机在动。
+      ③下：EKF 新息围绕零小幅波动，没有持续偏置，说明时序对得上、没有系统性拒绝。
+      数据来自 2026-12-03 那次 83.6 秒的飞行，与后文 8 分钟悬停是两趟不同的飞行。
+    </figcaption>
+  </figure>
+
+  <h2 id="source">四、那就只剩输入端了</h2>
+
+  <p>
+    设定点没问题、杆量没问题、EKF 健康。剩下的唯一可能就是<strong>喂给 EKF 的那份位姿本身在抖</strong>。
+    这一点也能定量：把趋势去掉，只留高频残差，逐层比。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>信号</th><th>高频残差 std</th><th>峰峰值</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">LIO 原始 x</td>
+          <td><strong>3.74 cm</strong></td>
+          <td>23.6 cm</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">LIO 原始 y</td>
+          <td>2.33 cm</td>
+          <td>12.6 cm</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">EKF 输出 x</td>
+          <td><strong>2.21 cm</strong></td>
+          <td>15.6 cm</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">EKF 输出 y</td>
+          <td>1.86 cm</td>
+          <td>11.8 cm</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    读这张表的顺序是：<strong>先看 LIO 那一行，再看 EKF 那一行，然后看差多少。</strong>
+    LIO 进来 3.74 cm，EKF 出来 2.21 cm —— 它压掉了约 <strong>40%</strong>。
+    这个数字说明两件事：
+  </p>
+
+  <p>
+    一，<strong>EKF 已经在干活了</strong>，不是它不滤。二，<strong>它滤不干净</strong>，因为剩下那 60% 不是“可以滤掉的噪声”，
+    而是有结构的东西。还有一条独立的证据：EKF 输出与 EV 输入的<strong>去趋势相关系数是 0.91</strong>——
+    两者在同相位同幅度地抖，同源，抖动是从 LIO 一路传下来的，不是 EKF 自己抖出来的。
+  </p>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>“加滤波”不是万能的，40% 就是这个参数能给的边界。</strong>
+      加大 <code>EKF2_EVP_NOISE</code> 能让输出更平滑，代价是位置响应变慢。
+      它能把 2.2 cm 压到 1.5 cm 左右，<strong>但压不掉那 16 厘米</strong>——
+      因为那 16 厘米里有相当一部分是低频的真实偏移，不是噪声。
+      这也是为什么后面还要处理外参角。
+    </div>
+  </div>
+
+  <h2 id="two-drifts">五、16 厘米其实是两件事叠在一起</h2>
+
+  <p>
+    到这一步我才想明白：<strong>“飘”不是一个故障，是两个故障共用一个名字</strong>。
+    它们的周期、根源、解法全都不同，混在一起调就会反复无效。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>维度</th><th>飘 A：高频抖动</th><th>飘 B：低频定不住</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">现象</td>
+          <td>位置数字 ±2~4 cm 快速跳，飞机小幅晃</td>
+          <td>悬停慢慢溜走；前飞到位偏低、后飞偏高</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">周期</td>
+          <td>快，约 <strong>80 ms</strong></td>
+          <td>慢，秒级到分钟级</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">根源</td>
+          <td>LIO 位置噪声 + 飞行振动</td>
+          <td><strong>外参角偏离真实倾角</strong> → 重力方向残留水平分量 → LIO 位姿低频漂移</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">解法</td>
+          <td>EKF 噪声参数 / 桥接低通</td>
+          <td>把角度锁到实测最稳值，然后<strong>别再动它</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    为什么外参角会影响“定不住”，值得单独说一句：FAST-LIO2 靠“加速度减去重力”来估计状态，
+    而“重力指向哪”是由 <code>extrinsic_R</code> 把雷达系对齐到机体系之后才确定的。
+    角度一旦偏了哪怕 0.2~0.5 度，重力就会残留一个水平分量，
+    LIO 会误以为飞机在缓慢加速，位姿跟着低频漂——<strong>这就是“定不住”和“前后飞到位高度不对”的物理来源</strong>。
+    它不是噪声，所以任何滤波都治不了。
+  </p>
+
+  <h2 id="lock">六、飘 B 的证据：三个角度试出来只有一个稳</h2>
+
+  <p>
+    23 度这个值不是我算出来的，是试出来的。而“试”的过程恰好证明它是真的：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>配置角</th><th>实飞表现</th><th>判定</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">22°（教程默认）</td>
+          <td>前飞到位偏低、后飞偏高</td>
+          <td>偏低，重力方向还差一点</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">23°</td>
+          <td><strong>稳，能定住</strong></td>
+          <td>锁定，不再微调</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">23.5°</td>
+          <td>飘、定不住</td>
+          <td>过了</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">23.2°</td>
+          <td>飘、定不住</td>
+          <td>过了</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    0.2 度的差别就能让“能定住”变成“定不住”，说明这个参数不是个可以随手四舍五入的量。
+    同时它也有个好消息：<strong>最优点附近有个窄平台，找到就能锁死</strong>。
+  </p>
+
+  <p>
+    日志里还有一条佐证，就是那个 −1.67 度的持续 pitch：松杆悬停时飞机应该水平，
+    它却整段都在前倾，roll 只有 −0.14 度（正常）。
+    <strong>强单轴不对称</strong>——这不是随机噪声能做出来的形状，
+    而是“坐标系里还留着一个固定方向的偏差”的典型长相。
+  </p>
+
+  <h2 id="wrong-roads">七、我在这件事上走过的两条错路</h2>
+
+  <p>
+    这一段是写给我自己的。两次都错得很有代表性，而且都在“看起来很有道理”的地方。
+  </p>
+
+  <h3>错路一：先怀疑控制参数</h3>
+
+  <p>
+    第一次看到“飘”，我的第一反应是去翻 <code>MPC_XY_P</code>、<code>MPC_XY_VEL_D_ACC</code> 这一串增益。
+    这条路错在<strong>分不清“控制量”和“反馈量”</strong>。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>叫法</th><th>是谁</th><th>日志里对应的信号</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">给定量</td>
+          <td>你要它去的位置</td>
+          <td><code>vehicle_local_position_setpoint</code> 的 x/y/z</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">反馈量</td>
+          <td>飞控“以为”它在哪</td>
+          <td><code>vehicle_local_position</code> 的 x/y/z</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">控制量</td>
+          <td>飞控给电机的指令</td>
+          <td>MPC 期望加速度 → 姿态/推力 → 电机</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">输出量</td>
+          <td>飞机真实位置</td>
+          <td>物理世界，飞控只能靠反馈量间接知道</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    MPC 那一串参数管的是“飞机怎么动”，管不了“飞机以为自己在哪”。
+    反馈已经错了，把 P 调大只会让它更起劲地追一个错的值——<strong>通常结果是晃得更厉害</strong>。
+    这个道理很朴素，但坐在 QGC 前面看着一堆参数时，很难想起来。
+  </p>
+
+  <h3>错路二：以为角度可以随手微调</h3>
+
+  <p>
+    找到 23 度之后，我连着试了 23.5 和 23.2，理由是“更接近真实倾角应该更好”。
+    两次都飘。这次错的不是方向，是<strong>假设了“越精确越好”这条单调关系</strong>。
+    实际上这个参数的最优点是一个窄区间，两侧都会退化，而且退化方式不一样（一边是低频漂移，一边是高频对抗）。
+    <strong>在没有量化判据之前，微调就是赌。</strong>
+  </p>
+
+  <h2 id="nan">八、一个被忽略的隐患：EV 速度全是 NaN</h2>
+
+  <p>
+    翻日志时顺手查了一列，结果值得单独提：
+    <code>vehicle_visual_odometry</code> 的 <code>velocity[0/1/2]</code> <strong>2507 条全是 NaN</strong>。
+    FAST-LIO2 只发了位置和姿态，没发速度，<code>cs_ev_vel</code> 是 0。
+  </p>
+
+  <p>
+    后果不致命，但很隐蔽：EKF 拿不到速度观测，只能<strong>对位置做差分来算速度</strong>。
+    差分是个放大器——位置上的高频抖动，差分一次幅度就被放大好几倍。
+    也就是说，<strong>3.74 厘米的位置抖动，在速度环里可能变成一个远大于它的量</strong>。
+    如果你打开桥接脚本时发现 <code>/Odometry.twist</code> 里有速度但没转发，
+    把它补上，可能比调三个噪声参数都管用。
+  </p>
+
+  <h2 id="fixes">九、三条改法，和它们的代价</h2>
+
+  <p>
+    按“改动成本 / 疗效”排，不是按“看起来高级”排：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>做法</th><th>改哪里</th><th>预期</th><th>代价</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">① 加噪声参数</td>
+          <td><code>EKF2_EVP_NOISE</code> 0.5 → 0.8</td>
+          <td>抖动 2.2 → 约 1.5 cm</td>
+          <td>位置响应变慢，机动时滞后</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">② 桥接加低通</td>
+          <td><code>odom_to_mavros_aligned.py</code>，τ = 0.2~0.3 s</td>
+          <td>从源头滤掉高频，比①彻底</td>
+          <td>要改脚本；τ 太大会明显滞后</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">③ 查 LIO 静止噪声</td>
+          <td>飞机绑死，录 <code>/Odometry</code> 30 s</td>
+          <td>区分“振动导致”和“算法导致”</td>
+          <td>不解决任何问题，<strong>只是给出判据</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    我给这三条的排序是 <strong>③ → ① → ②</strong>，跟“成本”相反，理由是：
+    ③ 零成本、不动任何配置，却决定后面两步要不要做。
+    如果静止时 LIO 自己就抖 3 厘米，那①②都是在给一个坏传感器擦粉；
+    如果静止时它只抖 3 毫米，那抖动就是飞行振动带进来的，①②才对症。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>判据要提前写死，不然改完还是靠感觉。</strong>
+      这次的靶子是：<strong>X 峰峰值 15.6 → 10 cm 以内，高频 std 2.2 → 1.5 cm 以内</strong>，
+      每次改完飞同样 3 分钟定点悬停、用同一套脚本重算。
+      没有这条，改三轮之后你会记不清哪次是改之前的。
+    </div>
+  </div>
+
+  <h2 id="unproven">十、这篇没有证明的事</h2>
+
+  <p>
+    写清楚边界，比多写一条结论有用：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>还不能说</th><th>缺什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">“抖动是飞行振动带进来的”</td>
+          <td>没做静止 30 秒基准测试，LIO 静止噪声未知</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">“1.67 度前倾是外参造成的”</td>
+          <td>只有飞控侧姿态，没和 LIO 自己的姿态对过；也没肉眼确认飞机是否真前倾</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">“加低通一定能压到 10 厘米”</td>
+          <td>没实际改脚本飞过一次，纯推算</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">“16 厘米可以更好”</td>
+          <td>厂房空旷、激光特征少，激光退化的影响完全没有定量</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    还有一条是“别指望”的：气压计。8 分钟里它漂了 <strong>1.43 米</strong>，
+    与 EKF 高度的相关系数只有 0.55，而 <code>cs_baro_hgt</code> 是 0——
+    <strong>EKF 根本没在用它</strong>。想在高度上找第二根拐杖，得另装测距，不是把它调好。
+  </p>
+
+  <p>
+    定位这条线到这里先停住：飞机能在厂房里定住、能听人话飞到位，够用了。
+    下一篇换一件事做——<strong>给它装个会算路的脑子</strong>。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="newdrone-04-px4-external-vision.html">← 上一篇：22 度</a>
+    <a class="btn btn-primary" href="newdrone-06-twenty-packages.html">下一篇：20 个包，9 分 28 秒 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>© 2026 qikai-lab</span>
+    <span>最近更新：2026-12-10</span>
+  </div>
+</footer>
+
+</body>
+</html>

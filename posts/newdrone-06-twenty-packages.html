@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20 个包，9 分 28 秒 · 雷电鸟实习手记</title>
+<meta name="author" content="qikai-lab">
+<link rel="canonical" href="https://qikai-lab.github.io/posts/newdrone-06-twenty-packages.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="雷电鸟实习手记">
+<meta property="og:url" content="https://qikai-lab.github.io/posts/newdrone-06-twenty-packages.html">
+<meta name="description" content="在 RK3588 上装 ROS 2 Humble、拉 EGO-Planner、编 20 个包。三次 clone 断流怎么绕、colcon 三个参数各自省掉会怎样、16 个包的 stderr 为什么可以忽略，以及为什么 ls 找不到名叫 ego_planner 的目录。">
+<link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="nav">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">QL</span>
+      <span>qikai-lab</span>
+    </a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../projects/">项目</a>
+      <a href="../posts/" class="active">手记</a>
+      <a href="../index.html#about">关于</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <div class="post-header">
+    <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../posts/">手记</a> / 雷电鸟实习</div>
+    <h1>20 个包，9 分 28 秒</h1>
+    <div class="post-meta">
+      <span>2026-12-09</span>
+      <span class="dot">·</span>
+      <span class="tag done">编译通过</span>
+      <span class="tag">RK3588</span>
+      <span class="tag">ROS 2 Humble</span>
+      <span class="tag">colcon</span>
+      <span class="tag">EGO-Planner</span>
+    </div>
+  </div>
+
+  <article class="prose">
+
+  <p>
+    前四篇做的是“让飞机知道自己在哪”。这一篇换一件事：<strong>让它会算路</strong>。
+    在 RK3588 上装 ROS 2、拉 EGO-Planner 源码、编 20 个包，最后得到两个可执行文件。
+  </p>
+
+  <p>
+    这一段过程本身不难，命令加起来不到二十行。真正耗时间的是<strong>三处“看起来成功其实没成”的地方</strong>：
+    网络断在半路、编译输出里 16 个包报 stderr、以及一个叫 <code>ego_planner</code> 的包<strong>在源码目录里根本不存在</strong>。
+  </p>
+
+  <h2 id="dds">一、先决定用哪个 DDS</h2>
+
+  <p>
+    ROS 2 的通信层是可替换的，默认是 Fast DDS，另一个常用的是 CycloneDDS。
+    换它不难，难在<strong>换完之后要能证明真的换了</strong>——因为这个选择不会报错，只会让你的表现莫名其妙。
+  </p>
+
+  <p>
+    我在这台板子上选了 CycloneDDS，理由有三条，都不是“因为它更快”这种没法验证的说法：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>理由</th><th>具体是什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">共享内存少踩坑</td>
+          <td>Fast DDS 默认开启共享内存传输，在部分内核/容器环境下会出问题；Cyclone 默认走 UDP，行为更可预期</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">跨机更省心</td>
+          <td>这台机器后面要和飞控、和另一台机器互通，Cyclone 的多播发现默认就能用</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">生态默认值偏它</td>
+          <td>不少导航/规划类工程文档以 Cyclone 为默认，跟着走少一类变量</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>安装与启用只要两条：</p>
+
+  <pre>sudo apt install -y ros-humble-rmw-cyclonedds-cpp
+echo 'export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp' &gt;&gt; ~/.bashrc</pre>
+
+  <p>
+    然后<strong>必须开一个新终端</strong>验证，而不是在当前终端里 <code>source</code>：
+  </p>
+
+  <pre>source /opt/ros/humble/setup.bash
+echo $RMW_IMPLEMENTATION
+ros2 pkg prefix rmw_cyclonedds_cpp</pre>
+
+  <div class="callout warn">
+    <div class="callout-icon">!</div>
+    <div class="callout-body">
+      <strong>判据是“环境变量非空”+“包能找到”，不是“没报错”。</strong>
+      如果 <code>echo</code> 打出空行，说明变量没生效——最常见的两个原因：
+      写进了别的 shell 的 rc 文件（比如写进 <code>.zshrc</code> 但用的是 bash），
+      或者写在了 <code>source /opt/ros/humble/setup.bash</code> 之前被覆盖。
+      <strong>这个变量错了不会有任何提示</strong>，你会以为在用 Cyclone，其实一直在跑 Fast DDS。
+    </div>
+  </div>
+
+  <h2 id="install">二、装 ROS 2 Humble</h2>
+
+  <p>
+    这块板子上的系统是 Ubuntu 22.04（aarch64），对应 ROS 2 的 Humble 版本。
+    Humble 在 <code>packages.ros.org</code> 上<strong>有 arm64 的二进制包</strong>，
+    所以不需要源码编译——这一点很关键，源码编 ROS 2 在板子上是按小时算的。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong>先说清楚这一节的边界。</strong>
+      下面这套命令是<strong>官方 apt 流程</strong>，写在这里是为了让这一节的步骤完整、可复现。
+      这块板子上的 ROS 2 在我接手之前就已经装好了，所以<strong>这一节不是“当天逐步敲过的记录”</strong>，
+      而是“要重来一遍该怎么走”。凡是我没亲眼验证过的，后面会标出来。
+    </div>
+  </div>
+
+  <pre>sudo apt install -y software-properties-common curl gnupg lsb-release
+sudo add-apt-repository universe -y
+
+sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+  -o /usr/share/keyrings/ros-archive-keyring.gpg
+
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] \
+http://packages.ros.org/ros2/ubuntu $(. /etc/os-release &amp;&amp; echo $UBUNTU_CODENAME) main" \
+  | sudo tee /etc/apt/sources.list.d/ros2.list &gt; /dev/null
+
+sudo apt update
+sudo apt install -y ros-humble-desktop ros-dev-tools</pre>
+
+  <p>
+    几个容易被忽略的点：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>细节</th><th>为什么重要</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap"><code>arch=$(dpkg --print-architecture)</code></td>
+          <td>aarch64 上打出来是 <code>arm64</code>。如果这条被写成死值 <code>amd64</code>，<code>apt update</code> 会一直找不到包</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>$UBUNTU_CODENAME</code></td>
+          <td>22.04 是 <code>jammy</code>。写错版本名，装上的会是别的发行版的包</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>ros-humble-desktop</code></td>
+          <td>带 rviz2。<strong>本项目后面必须在板子上跑 rviz2</strong>，只装 <code>ros-base</code> 会缺它</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>ros-dev-tools</code></td>
+          <td>给 <code>colcon</code> 用。缺它 <code>colcon build</code> 直接“命令未找到”</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    <code>rosdep</code> 要不要初始化，取决于要不要装依赖。国内 <code>rosdep update</code> 经常超时，
+    而 EGO-Planner 的依赖（Eigen、PCL、OpenCV、VTK）都可以直接用 apt 装，
+    所以我倾向于<strong>跳过 rosdep，缺什么编的时候再补什么</strong>——报错会明确告诉你是哪个包。
+  </p>
+
+  <p>装完的验证，三条一起看：</p>
+
+  <pre>echo $ROS_DISTRO          # 期望输出 humble
+ros2 --help | head -3
+ls /opt/ros/humble/setup.bash</pre>
+
+  <h2 id="clone">三、clone：断了三次</h2>
+
+  <p>
+    源码是 <code>ZJU-FAST-Lab/ego-planner-swarm</code> 的 <code>ros2_version</code> 分支。
+    直连 GitHub，三次不同的死法：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>第几次</th><th>报错</th><th>它其实在说什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">① 直连</td>
+          <td><code>curl 92 HTTP/2 stream was not closed cleanly: CANCEL (err 8)</code></td>
+          <td>HTTP/2 传输被中途掐断，包没传完</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">② 降级 HTTP/1.1</td>
+          <td><code>GnuTLS recv error (-110): The TLS connection was non-properly terminated</code></td>
+          <td>换了个协议层，还是同一件事：连接被中断</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">③ 镜像 + 浅克隆</td>
+          <td>成功</td>
+          <td>不走原站，且只要最新一次提交</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第①②次值得记住的一点是：<strong>它们报的是“传输层”，不是“没权限”也不是“仓库不存在”</strong>。
+    看到这两类错误，别去查 token、别去改 SSH key，方向错了——问题在网络链路长度上，解法只有两个：换线路，或者减少要传的量。
+  </p>
+
+  <pre>mkdir -p ~/ros2_ws/src &amp;&amp; cd ~/ros2_ws/src
+
+git clone --depth 1 -b ros2_version \
+  https://ghfast.top/https://github.com/ZJU-FAST-Lab/ego-planner-swarm.git
+
+ls ~/ros2_ws/src/ego-planner-swarm/src</pre>
+
+  <p>
+    最后那条 <code>ls</code> 应该打出两个目录：<code>planner</code> 和 <code>uav_simulator</code>。
+    只有这两个，说明浅克隆完整。
+  </p>
+
+  <div class="callout info">
+    <div class="callout-icon">i</div>
+    <div class="callout-body">
+      <strong><code>--depth 1</code> 的代价，得知道是什么。</strong>
+      它只拿最新一次提交，所以：<strong>不能</strong> <code>git log</code> 看历史、<strong>不能</strong>切到别的 tag/分支对比、
+      <strong>不能</strong> <code>git diff</code> 看原版和你的改动。
+      如果后面要改源码（比如上一篇那个 22 度问题在算法侧解决），这就不方便了。
+      这次只是为了先跑通，够用。
+    </div>
+  </div>
+
+  <h2 id="build">四、编译：三个参数各自省掉会怎样</h2>
+
+  <p>最终用的命令是这样的，一共三个参数：</p>
+
+  <pre>cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
+
+colcon build --symlink-install --parallel-workers 2 \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release</pre>
+
+  <p>三个参数不是“官方模板抄来的”，各自解决一个具体问题：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>参数</th><th>作用</th><th>省掉会怎样</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap"><code>--symlink-install</code></td>
+          <td>launch、yaml、Python 脚本用软链接装进 install，不复制</td>
+          <td>改一个 launch 参数就要重新 <code>colcon build</code> 一遍。C++ 部分不受影响，但调参时这个差别很要命</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>--parallel-workers 2</code></td>
+          <td>同时最多编 2 个包</td>
+          <td>不写就按 CPU 核数并行。<strong>EGO 里有几个包模板很重，并行开满时内存峰值会顶到上限</strong>，swap 一开，时间反而更长</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>-DCMAKE_BUILD_TYPE=Release</code></td>
+          <td>开优化编</td>
+          <td>默认不是 Release。<strong>规划器是实时跑的，Debug 版的 B 样条优化会慢一个量级</strong>，后面看 100 Hz 会以为是算法问题</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    第三条是最容易被忽略、后果最隐蔽的：<strong>编译不报错、程序能跑、只是慢</strong>。
+    这类问题在“仿真里看起来还行、上真机就掉帧”的时候才会暴露，到时候你会去怀疑算法和通信，不会怀疑编译类型。
+  </p>
+
+  <h2 id="twenty">五、这 20 个包分别是什么</h2>
+
+  <p>
+    编译结束打出的总数是 <strong>20</strong>。这个数字不是我数出来的，是 colcon 报的；
+    但包的名字可以对着源码核，正好对上——<strong>7 + 7 + 6</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>分组</th><th>包</th><th>它负责什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">planner<br>7 个</td>
+          <td><code>plan_env</code> <code>path_searching</code> <code>bspline_opt</code><br><code>plan_manage</code> <code>traj_utils</code> <code>drone_detect</code> <code>rosmsg_tcp_bridge</code></td>
+          <td>地图与 ESDF、前端搜索、后端 B 样条优化、状态机与主节点、轨迹消息、多机互检、跨机消息桥</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">Utils<br>7 个</td>
+          <td><code>cmake_utils</code> <code>quadrotor_msgs</code> <code>uav_utils</code><br><code>pose_utils</code> <code>waypoint_generator</code> <code>odom_visualization</code> <code>multi_map_server</code></td>
+          <td>CMake 宏、老消息定义、数学工具、位姿工具、目标点生成、里程计可视化、多机地图服务</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">simulator<br>6 个</td>
+          <td><code>mockamap</code> <code>map_generator</code> <code>local_sensing</code><br><code>so3_control</code> <code>so3_quadrotor_simulator</code> <code>fake_drone</code></td>
+          <td>随机障碍地图、点云地图、局部感知模拟、SO3 控制器、四旋翼动力学、假飞机</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    20 个包里有<strong>一大半是仿真侧的</strong>。真机只用到 <code>planner</code> 那 7 个里的前 5 个，
+    仿真那几个（<code>mockamap</code>、<code>so3_control</code>、<code>so3_quadrotor_simulator</code>）上真机完全不用，
+    但<strong>不编它们就起不来仿真</strong>，而仿真正是上真机之前唯一能验证规划器的地方。所以全都编。
+  </p>
+
+  <h2 id="stderr">六、16 个包报 stderr，这算失败吗</h2>
+
+  <p>
+    编译结束的总结长这样（数字是我这台的实际值）：
+  </p>
+
+  <pre>Summary: 20 packages finished [9min 28s]
+  16 packages had stderr output</pre>
+
+  <p>
+    第一次看到“16 个包有 stderr”，很容易当成 16 个包出问题了。实际不是：
+    <strong>colcon 统计的是“有没有往 stderr 写过任何东西”</strong>，编译器警告、CMake 的弃用提示、
+    setup.py 的 setuptools 警告，全算在里面。
+  </p>
+
+  <p>
+    真正判断成败的是同一条总结里的另一个词：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>你看到</th><th>含义</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap"><code>20 packages finished</code></td>
+          <td>20 个都编完了，<strong>成功</strong></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap"><code>N packages failed</code></td>
+          <td>有包挂了，<strong>这才是失败</strong></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">有 stderr 输出</td>
+          <td>只是“有话要说”，<strong>不一定有问题</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    只有一种 stderr 需要认真看：<strong>里面出现 <code>error:</code> 而不是 <code>warning:</code></strong>，
+    而且对应的包后面没有 <code>Finished &lt;&lt;&lt;</code>。其余都可以先放过。
+  </p>
+
+  <h2 id="verify">七、三条判据，缺一条都不算编好</h2>
+
+  <p>
+    “编完了”和“编出来的东西能用”是两件事。我用三条互相独立的证据来确认：
+  </p>
+
+  <pre>cd ~/ros2_ws
+source install/setup.bash
+
+# ① 产物存在
+ls install/ego_planner/lib/ego_planner/
+
+# ② ROS 2 认得这两个可执行文件
+ros2 pkg executables ego_planner</pre>
+
+  <p>
+    ①应该打出 <code>ego_planner_node</code> 和 <code>traj_server</code>。
+    ②应该打出两行，形如 <code>ego_planner ego_planner_node</code>、<code>ego_planner traj_server</code>。
+  </p>
+
+  <div class="callout success">
+    <div class="callout-icon">✓</div>
+    <div class="callout-body">
+      <strong>为什么 ② 比 ① 更重要。</strong>
+      <code>ls</code> 只能证明“文件在那儿”；
+      <code>ros2 pkg executables</code> 证明的是<strong>ROS 2 的包索引也认它</strong>——
+      也就是 <code>install/</code> 下的 ament 索引已经生成、<code>setup.bash</code> 的路径对。
+      只过了 ① 而过不了 ② 的典型情形是：<code>source</code> 的是 <code>/opt/ros/humble</code>，不是工作空间的 <code>install</code>。
+    </div>
+  </div>
+
+  <p>
+    第三条判据不在终端里，在下一步：<strong>它能不能被 launch 起来</strong>。
+    <code>ros2 launch ego_planner single_run_in_sim.launch.py</code> 能起、不报“包找不到”，
+    才算这 20 个包真的成了。这条留到下一篇。
+  </p>
+
+  <h2 id="surprise">八、一个反直觉的地方：找不到 ego_planner 这个目录</h2>
+
+  <p>
+    编完之后想去读一下主节点的源码，我先 <code>ls src/planner</code>，结果是这样：
+  </p>
+
+  <pre>bspline_opt  drone_detect  path_searching  plan_env
+plan_manage  rosmsg_tcp_bridge  traj_utils</pre>
+
+  <p>
+    <strong>没有叫 <code>ego_planner</code> 的目录。</strong>
+    但 <code>ros2 pkg executables ego_planner</code> 明明能查出东西。这两件事同时成立，是因为：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>东西</th><th>是什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">目录名</td>
+          <td><code>src/planner/plan_manage</code></td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">包名</td>
+          <td><code>ego_planner</code>（写在 <code>package.xml</code> 的 <code>&lt;name&gt;</code> 里）</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">可执行文件</td>
+          <td><code>ego_planner_node</code>、<code>traj_server</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    在 ROS 2 里<strong>目录名和包名可以不一样</strong>，一切以 <code>package.xml</code> 为准。
+    这不是这套代码的问题，是很常见的做法（一个仓库在不同 ROS 版本间迁移时，目录名往往保留旧习惯）。
+    但不知道这一点，你会以为 clone 缺了东西，然后重拉一遍——我差点就这么干了。
+  </p>
+
+  <p>
+    查询的正规命令不需要知道目录：
+  </p>
+
+  <pre>ros2 pkg prefix ego_planner
+ros2 pkg xml ego_planner | grep "&lt;name&gt;"</pre>
+
+  <h2 id="why">九、9 分 28 秒，这个时间说明什么</h2>
+
+  <p>
+    RK3588 是 8 核 ARM。9 分半编 20 个 C++ 包，这个量级是正常的——
+    里面最重的是 <code>bspline_opt</code> 和 <code>plan_env</code>，都是模板很深的优化类代码。
+  </p>
+
+  <p>
+    值得记下的是<strong>时间的分布特征</strong>：如果某个包单独用了好几分钟，
+    通常是它在编译 Eigen 或 PCL 相关的重模板，属于正常；
+    但如果<strong>同一个包重编一次还是这么久</strong>，说明它没有增量编译——常见原因是
+    <code>CMAKE_BUILD_TYPE</code> 每次都被重新指定，导致 CMake 缓存失效。
+  </p>
+
+  <h2 id="unproven">十、这篇没有做的事</h2>
+
+  <p>
+    同样把边界写清楚，免得下一篇出问题时回头怀疑这些：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>没做</th><th>影响</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="white-space:nowrap">没对比 <code>--parallel-workers</code> 的不同取值</td>
+          <td>“2 是为了内存”是判断，不是实测结论。换成 4 或 8 会不会更快、会不会 OOM，这台上没试过</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">没验证过 Cyclone 与 Fast DDS 的实际差异</td>
+          <td>没有做过丢包率/延迟对比。选它是因为行为可预期，不是因为有数据证明它更快</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">没逐条读那 16 个包的 stderr</td>
+          <td>只确认了没有 <code>failed</code>。里面若有值得看的弃用警告，目前还没处理</td>
+        </tr>
+        <tr>
+          <td style="white-space:nowrap">没在本机（x86）编过一次对照</td>
+          <td>不知道这套代码在 aarch64 上有没有架构特有的坑，只知道这台能过</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    编译这一步的产出是<strong>两个可执行文件</strong>，不是一个能飞的东西。
+    下一篇才让它们真的跑起来：起仿真、看四个话题的频率、以及在屏幕上第一次看见那条 B 样条轨迹。
+  </p>
+
+  <div class="post-footer">
+    <a class="btn" href="newdrone-05-sixteen-centimeters.html">← 上一篇：16 厘米</a>
+    <a class="btn btn-primary" href="../posts/">回到手记列表 →</a>
+  </div>
+
+  </article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>© 2026 qikai-lab</span>
+    <span>最近更新：2026-12-10</span>
+  </div>
+</footer>
+
+</body>
+</html>

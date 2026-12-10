@@ -47,7 +47,7 @@
 
     <div class="section-head">
       <h2>新飞机：6S 四旋翼平台</h2>
-      <span>4 篇 · 2026-11-25 → 2026-12-02</span>
+      <span>6 篇 · 2026-11-25 → 2026-12-09</span>
     </div>
 
     <p style="margin:-6px 0 0;font-size:14px;line-height:1.75;color:var(--text-soft);max-width:760px">
@@ -58,7 +58,7 @@
 
     <div class="section-head" style="margin-top:26px">
       <h3 style="font-size:15px;font-weight:650;margin:0;color:var(--text-soft)">按顺序读</h3>
-      <span>装机 → 首飞 → 雷达 → 建图 → 接飞控</span>
+      <span>装机 → 首飞 → 雷达 → 建图 → 接飞控 → 定位拆账 → 编译规划器</span>
     </div>
 
     <div class="log-list">
@@ -95,6 +95,24 @@
         <span>
           <span class="log-title">22 度：教程没写雷达是斜着装的</span>
           <span class="log-desc">四段链路与六个 EKF2 参数之外，还有教程完全没覆盖的一件事：雷达前倾 22° 装，地图就整体歪 22°。后处理、改源码、填外参三条路的取舍，以及我在这件事上判断错的两次。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="newdrone-05-sixteen-centimeters.html">
+        <span class="log-when">05</span>
+        <span>
+          <span class="log-title">16 厘米：把它拆成两种飘</span>
+          <span class="log-desc">设定点峰峰值为零、杆量为零，位置却在晃——两刀切下去就只剩输入端。高频抖动是 LIO 的 3.74 cm，EKF 只滤掉 40%；低频定不住是外参角偏了 0.2°。混在一起调，永远调不出结果。</span>
+        </span>
+        <span class="log-go">阅读 →</span>
+      </a>
+
+      <a class="log-item" href="newdrone-06-twenty-packages.html">
+        <span class="log-when">06</span>
+        <span>
+          <span class="log-title">20 个包，9 分 28 秒：在 RK3588 上编 EGO-Planner</span>
+          <span class="log-desc">clone 断三次才绕过去（报的是传输层，不是权限）；<code>16 packages had stderr</code> 不等于失败；<code>ls src/planner</code> 里根本没有 <code>ego_planner</code> 这个目录——目录叫 <code>plan_manage</code>，包名才是它。</span>
         </span>
         <span class="log-go">阅读 →</span>
       </a>
@@ -404,7 +422,7 @@
 <footer class="site-footer">
   <div class="wrap-wide">
     <span>qikai-lab · 嵌入式与物联网</span>
-    <span>最近更新：2026-11-25</span>
+    <span>最近更新：2026-12-10</span>
   </div>
 </footer>
 
